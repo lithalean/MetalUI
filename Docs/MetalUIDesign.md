@@ -1,0 +1,590 @@
+//
+//  MetalUIDesign.md
+//  MetalUI
+//
+//  Design + implementation-ground for MetalUI: a standalone, zero-dependency,
+//  retained-mode UI kit for full-screen Metal applications.
+//  Authored: August 23, 2026 (design phase — no code exists yet)
+//  Handoff: groundwork spec for implementation (Fable).
+//
+//  Use with: GameName/MasterIndex.md and MercuryEngine/Docs/EngineIndex.md
+//  for the surrounding project context.
+//
+
+# MetalUI — Design & Implementation Ground
+
+> **Status**: Design approved, pre-implementation.
+> **Package**: `MetalUI` (new sibling of `MercuryEngine`, `GameName`, and the feature packages)
+> **Rule**: **zero package dependencies** — Apple system frameworks only.
+
+---
+
+## 1. Purpose
+
+Three feature packages — `MenuFeature`, `ActionFeature` (Build), `CreationFeature`
+(Character Creation) — each hand-roll the *same* Metal-drawn menu chrome. An
+audit found **90–98% duplication** across their window panels, sub-windows,
+category bars, selection indicators, and action hints, plus parallel copies of
+every shader (`menu_*`, `build_*`, `creation_*` variants that differ only in
+function name). A design change today must be made in three or four places.
+
+`MetalUI` is the single home for that shared, GPU-rendered menu UI: **write the
+chrome once, theme it per feature, change it in one place.**
+
+### Why a standalone kit (not "more UI in MercuryEngine")
+
+The menu look-and-feel is an *application's* art direction, not engine runtime
+infrastructure. Keeping it out of the engine preserves the engine's portability
+and mirrors the proven feature-package architecture. `MetalUI` is reusable
+across *any* full-screen Metal app (this game today; other Mercury-based Metal
+apps later), which it can only be if it depends on nothing game-specific.
+
+### Non-goals (explicitly out of scope)
+
+| Not this | Because |
+|----------|---------|
+| An immediate-mode (Dear ImGui) framework | ImGui was inspiration for the *ergonomics* only. Our consumers are animated, art-directed, gamepad+touch menus — retained mode's home turf. We do this the Apple way. |
+| Absorbing the engine's in-world HUD/prompts | `InteractionPrompt`, `CombatPrompt`, `HUDButton`, `MiniMap` stay in MercuryEngine. Moving them here would force `MercuryEngine → MetalUI`, breaking the engine's zero-dep rule. See §13. |
+| Replacing SwiftUI | The editor (MercuryEditor) is and stays a SwiftUI shell. MetalUI is for full-screen Metal apps, not general app UI. |
+| Feature-specific *content* | Inventory rows, quest log, skill cards, class wheel, race options, icon sets, and per-screen state stay in their feature packages (§12). |
+
+---
+
+## 2. Core principles
+
+1. **Zero package dependencies.** Same rule as MercuryEngine. Allowed Apple
+   frameworks: `Metal`, `MetalKit`, `simd`, `CoreText`, `CoreGraphics`,
+   `SwiftUI`, `GameController` (see §11 caveat), `UIKit`/`AppKit` (platform
+   bridge only). No `MercuryEngine`, no third-party.
+2. **Retained mode, declarative authoring.** Features *describe* their UI from
+   state (SwiftUI-like); MetalUI *retains* per-widget visual state (animation
+   phase, focus, scroll) across frames so polish survives. This is retained
+   semantics with declarative ergonomics — not per-frame throwaway (§8).
+3. **One view, one draw list, one present.** A whole menu is a single `MTKView`
+   driven by one coordinator that batches every widget into one command buffer
+   and presents one drawable. This replaces today's stack of per-widget
+   `MTKViewDelegate`s (see the anti-pattern in
+   `MenuFeature/.../MenuWindowRenderer.swift`).
+4. **The Apple way.** Idiomatic Swift API (`@Observable`, value-type
+   descriptions, `MTKViewDelegate`, `UIViewRepresentable`/`NSViewRepresentable`
+   bridge), CoreText for glyphs, no bespoke re-implementations of what the SDK
+   provides.
+5. **Input is injected, never owned.** MetalUI defines an abstract focus/pointer
+   vocabulary; the host translates its own controller/touch into it (§11). Keeps
+   the kit portable and dependency-clean.
+6. **Match existing build conventions.** Package settings, shader-library
+   loading, and `Bundle.module` metallib mirror MercuryEngine exactly (§4, §6).
+
+---
+
+## 3. Architecture at a glance
+
+```
+Host app / feature package
+    │  builds a declarative description from its own @Observable state
+    ▼
+MUIView  (SwiftUI: UIViewRepresentable / NSViewRepresentable wrapping MTKView)
+    │
+    ▼
+MUIRenderer  (the ONE MTKViewDelegate — owns device, queue, atlas, pipelines)
+    │  1. evaluate description → layout  2. reconcile w/ retained state store
+    │  3. widgets emit into a single MUIDrawList  4. one encoder, one present
+    ▼
+Draw core:  MUIDrawList → MUIShaderLibrary pipelines → drawable
+Text core:  MUIFontAtlas (CoreText-baked) → glyph quads in the same draw list
+Input core: MUIFocusEngine consumes injected MUIInputEvent → updates focus
+```
+
+**Layer boundaries inside the package:**
+
+- `Core/` — no Metal, no SwiftUI: geometry, layout, theme, focus, draw-list
+  *description* types (pure, testable, `Sendable` value types).
+- `Render/` — Metal: renderer, pipelines, atlas, buffers, shader library.
+- `Widgets/` — the widget set (panel, bar, text, list, grid, indicator, hint).
+- `SwiftUI/` — the `MUIView` bridge.
+- `Shaders/` — `.metal` + `.h`, compiled into `Bundle.module`.
+
+`Core/` never imports `Render/`. This mirrors MercuryEngine's Core/Rendering
+split and keeps layout/focus unit-testable without a GPU.
+
+---
+
+## 4. Package layout
+
+```
+MetalUI/                                  # sibling of MercuryEngine
+├── Package.swift                         # zero deps; mirrors MenuFeature's settings
+├── Docs/
+│   └── MetalUIDesign.md                  # this document
+├── Sources/MetalUI/
+│   ├── Core/
+│   │   ├── MUIGeometry.swift             # MUIRect, MUIEdgeInsets, anchors
+│   │   ├── MUILayout.swift               # layout cursor/stack + resolver
+│   │   ├── MUIMenuMetrics.swift          # generalized MenuLayoutMetrics (§9)
+│   │   ├── MUITheme.swift                # colors, radii, fonts, spacing (§10)
+│   │   ├── MUIFocus.swift                # MUIFocusEngine, MUIFocusEvent, id model
+│   │   ├── MUIInput.swift                # MUIInputEvent vocabulary (§11)
+│   │   ├── MUIAnimation.swift            # spring/ease + retained anim state (§12)
+│   │   └── MUIDrawList.swift             # command accumulation (CPU side)
+│   ├── Render/
+│   │   ├── MUIRenderer.swift             # the single MTKViewDelegate
+│   │   ├── MUIShaderLibrary.swift        # Bundle.module metallib loader (§6)
+│   │   ├── MUIPipelineCache.swift        # pipeline states by kind
+│   │   ├── MUIFontAtlas.swift            # CoreText → MTLTexture SDF/coverage atlas
+│   │   └── MUIBufferPool.swift           # triple-buffered dynamic vertex/uniform
+│   ├── Widgets/
+│   │   ├── MUIPanel.swift                # rounded-rect panel + bars
+│   │   ├── MUIText.swift                 # atlas text run
+│   │   ├── MUICategoryBar.swift          # category display (tabs) + selection
+│   │   ├── MUISelectionIndicator.swift   # highlight/cursor
+│   │   ├── MUIList.swift                 # scrollable rows (row content injected)
+│   │   ├── MUIGrid.swift                 # slot grid (cell content injected)
+│   │   └── MUIActionHint.swift           # A/X/Y/B button prompts
+│   ├── SwiftUI/
+│   │   └── MUIView.swift                 # UI/NSViewRepresentable → MTKView
+│   ├── Shaders/
+│   │   ├── MUICommon.h                   # shared uniform structs (Swift ↔ MSL)
+│   │   ├── MUIPanel.metal                # SDF rounded rect (border optional)
+│   │   ├── MUIText.metal                 # font-atlas text
+│   │   └── MUIIndicator.metal            # selection SDF
+│   └── MetalUI.swift                     # umbrella: public entry, MUIScene
+└── Tests/MetalUITests/                   # Core is unit-testable w/o GPU
+```
+
+### Package.swift (target shape — mirror MenuFeature, drop the dependency)
+
+```swift
+// swift-tools-version: 6.2
+import PackageDescription
+
+let sharedSwiftSettings: [SwiftSetting] = [
+    .defaultIsolation(MainActor.self),
+    .enableUpcomingFeature("NonisolatedNonsendingByDefault"),
+    .enableUpcomingFeature("InferIsolatedConformances"),
+    .enableUpcomingFeature("InferSendableFromCaptures"),
+    .enableUpcomingFeature("GlobalActorIsolatedTypesUsability"),
+    .enableUpcomingFeature("DisableOutwardActorIsolation"),
+    .enableUpcomingFeature("MemberImportVisibility"),
+]
+
+let package = Package(
+    name: "MetalUI",
+    platforms: [.macOS(.v14), .iOS(.v17), .tvOS(.v17)],
+    products: [.library(name: "MetalUI", targets: ["MetalUI"])],
+    dependencies: [],                              // ← the whole point
+    targets: [
+        .target(
+            name: "MetalUI",
+            resources: [.process("Shaders"), .process("Resources")],
+            swiftSettings: sharedSwiftSettings
+        ),
+        .testTarget(name: "MetalUITests", dependencies: ["MetalUI"]),
+    ],
+    swiftLanguageModes: [.v5]
+)
+```
+
+---
+
+## 5. Naming convention
+
+Public API uses the **`MUI` prefix** (`MUIRenderer`, `MUIPanel`, `MUIText`,
+`MUITheme`, `MUIFocusEvent`, …). Rationale: a feature importing both `MetalUI`
+and `MercuryEngine` must not collide, and bare names like `List`/`Text` clash
+with SwiftUI. Internal types may drop the prefix. This is decided — do not use
+bare generic names for public types.
+
+---
+
+## 6. Render core
+
+### The single renderer
+
+`MUIRenderer: NSObject, MTKViewDelegate` owns the `MTLDevice`, one
+`MTLCommandQueue`, the `MUIPipelineCache`, the `MUIFontAtlas`, and the
+`MUIBufferPool`. Per frame it:
+
+1. Asks the host (via a closure/protocol) for the current declarative
+   description (`MUIScene`), plus `viewportSize` and `menuMode`.
+2. Resolves layout (`Core/MUILayout` + `MUIMenuMetrics`).
+3. Reconciles against the retained state store (animation/focus/scroll keyed by
+   stable widget id).
+4. Walks widgets; each appends primitives (panels, text runs, indicators) to a
+   single `MUIDrawList`.
+5. Encodes the whole draw list into **one** render command encoder, sorted by
+   pipeline to minimize state switches, and presents **one** drawable.
+
+This is the explicit fix for the current design where each renderer
+(`MenuWindowRenderer`, `MenuCategoryDisplayRenderer`, …) is its own
+`MTKViewDelegate` with its own `commandQueue` and its own
+`commandBuffer.present(drawable)` — a stack of layered MTKViews re-deriving
+layout independently.
+
+### Draw list
+
+`MUIDrawList` accumulates typed commands on the CPU:
+
+```swift
+enum MUIPrimitive {
+    case panel(MUIPanelCmd)          // rect, radius, color, optional border
+    case text(MUITextCmd)            // glyph run: atlas rect list + color
+    case indicator(MUIIndicatorCmd)  // rect, radius, color, optional confirmed
+    case clip(MUIRect?)              // push/pop scissor for lists/grids
+}
+```
+
+The renderer batches by primitive kind into shared dynamic buffers from
+`MUIBufferPool` (triple-buffered, `storageModeShared`), so one draw call per
+kind per clip region rather than one draw call per widget.
+
+### Shader library (mirror MercuryShaderLibrary exactly)
+
+```swift
+public enum MUIShaderLibrary {
+    public static func make(_ device: MTLDevice) -> MTLLibrary? {
+        #if SWIFT_PACKAGE
+        return try? device.makeDefaultLibrary(bundle: .module)
+        #else
+        return device.makeDefaultLibrary()
+        #endif
+    }
+}
+```
+
+`.metal` sources in `Sources/MetalUI/Shaders/` compile into `default.metallib`
+inside `Bundle.module` automatically (same as the feature packages). Uniform
+structs are declared **once** in `MUICommon.h` and shared by Swift and MSL to
+avoid the hand-kept `struct ... Uniforms { ... }` duplication seen today.
+
+### Coordinate convention
+
+Pick and document **one** convention in `MUIGeometry` and use it everywhere:
+origin **top-left, +Y down, points (not pixels)**; the renderer converts to
+Metal NDC in the vertex shader using `viewportSize` (drawable size). This
+retires the current per-renderer "flip internally / symmetric around center"
+convention that `MenuLayoutMetrics` comments call fragile. Hit-testing (§11)
+uses the same top-left point space.
+
+---
+
+## 7. Text rendering (CoreText)
+
+`MUIFontAtlas` bakes glyphs with **CoreText** (`CTFont`, `CTFontCreatePathForGlyph`
+for SDF or `CTFontDrawGlyphs` into a `CGContext` for coverage) into an
+`MTLTexture`, keyed by (font, size bucket). The host supplies font **data**
+(`.otf`), keeping MetalUI font-agnostic and dependency-free:
+
+```swift
+public struct MUIFont: Hashable {
+    public init(data: Data, pointSize: CGFloat)   // from Bundle.module of the feature
+    // or:
+    public init(name: String, pointSize: CGFloat) // system font
+}
+```
+
+Prefer an **SDF atlas** so text stays crisp under the gamepad-mode scale
+(`MUIMenuMetrics.scale`); coverage atlas is an acceptable v1 if SDF baking is
+deferred — note the tradeoff in code. Glyph runs are shaped simply
+(left-to-right, kerning from CoreText advances); complex script shaping is out
+of scope.
+
+---
+
+## 8. Widget & authoring model
+
+**Declarative description, retained state.** A feature builds a value-type
+`MUIScene` tree each update from its own `@Observable` state; MetalUI keeps a
+persistent store keyed by stable `MUIID` for anything that must survive across
+frames (animation phase, focus, scroll offset). Same mental model as SwiftUI.
+
+```swift
+// Feature side — reads MenuState, produces a description. No renderers, no shaders.
+func body(_ s: MenuState) -> MUIScene {
+    MUIScene(mode: s.menuMode) {
+        MUICategoryBar(id: "top", items: s.categories, selected: s.category)
+        MUIPanel(id: "main", style: .panel) {
+            MUIList(id: "inventory", rows: s.items) { item in
+                MUIRow { MUIText(item.name); MUIText(item.qty, align: .trailing) }
+            }
+        }
+        MUIActionHint(id: "hints", prompts: s.contextPrompts)
+    }
+}
+```
+
+Key points for the implementer:
+
+- Widgets are **value types** describing intent; they do **not** own GPU state.
+- Identity is explicit via `id:`. The retained store uses it to carry animation
+  and focus. Stable ids are required for correct animation — document this.
+- **Content is injected** via builder closures (`MUIList` renders rows the
+  feature supplies; `MUIGrid` renders cells the feature supplies). MetalUI owns
+  the *frame, scroll, selection, and layout*; the feature owns *what's in a row*.
+  This is the seam that keeps inventory/skill/quest content in the features.
+- No per-frame allocation in the hot path: reuse buffers, diff cheaply by id.
+
+---
+
+## 9. Layout system
+
+Port `MercuryEngine/.../MenuLayoutMetrics.swift` into `Core/MUIMenuMetrics.swift`
+**verbatim in behavior**, with two changes:
+
+1. Drop the `MercuryEngine` import; `MenuMode` moves into MetalUI as
+   `MUIMenuMode { case touch, gamepad }`.
+2. The HUD-anchor constants (`hudVitalsWidth`, `hudMiniMapWidth`, …) are
+   **injected** by the host, not hardcoded, because they encode the *game's* HUD
+   geometry — not something a generic kit should know:
+
+```swift
+public struct MUIHUDAnchors {           // host supplies; nil = un-flanked / full-screen
+    public var vitalsLeftMargin, vitalsWidth: Float
+    public var miniMapWidth, miniMapRightMargin: Float
+    public var containerHeight, edgePadding, sideMargin, flankGap: Float
+}
+MUIMenuMetrics.compute(viewportSize:, mode:, anchors: MUIHUDAnchors?)
+```
+
+The base design constants (1150×832 panel, 1150×80 bars, sub-window 480×620,
+radii, offsets) live in `MUITheme`/`MUIMenuMetrics` defaults and are themeable.
+Preserve the touch (fixed, centered) vs gamepad (HUD-docked, anchored width,
+clamped uniform scale) math exactly — it is subtle and already correct.
+
+Also add a small general layout layer (`MUILayout`: VStack/HStack/insets/spacer
+cursor) for *within-panel* arrangement so widgets don't hardcode offsets like
+the current renderers do.
+
+---
+
+## 10. Theming
+
+`MUITheme` centralizes every visual constant currently copy-pasted across the
+three features (background `#222222`/`(0.133,0.133,0.133,1)`, corner radii,
+border widths, ivory selection color, fonts, gaps, the base metrics). A feature
+may pass a theme override; default theme reproduces today's look **pixel-for-
+pixel** so migration is invisible. No magic numbers inside widgets.
+
+---
+
+## 11. Input & focus
+
+MetalUI does **not** import `GameController` for ownership; it defines an
+abstract vocabulary the host feeds:
+
+```swift
+public enum MUIInputEvent {
+    case move(MUIDirection)          // up/down/left/right — gamepad dpad/stick or key
+    case confirm, cancel             // A / B
+    case secondary, tertiary         // X / Y
+    case pointerMoved(MUIPoint)      // touch/mouse in top-left point space
+    case pointerDown(MUIPoint), pointerUp(MUIPoint)
+    case scroll(Float)
+}
+public protocol MUIInputHost: AnyObject {   // host adopts, forwards events
+    func send(_ event: MUIInputEvent)
+}
+```
+
+`MUIFocusEngine` maintains the focused `MUIID`, resolves `.move` against the
+laid-out focusable rects (spatial nav), and reports activations back to the host
+via a callback (`onActivate(MUIID)`), or the host reads focus from the retained
+store. Touch hit-testing uses the same top-left point space as layout.
+
+**The game's bridge**: `ChunkCoordinator`/feature input already routes through
+`ControllerModel` + `UIEventBus.currentInputMode` (see MasterIndex "Input
+System"). The game adds a thin adapter: controller/touch → `MUIInputEvent`. That
+adapter lives **in the game/feature**, not in MetalUI.
+
+> Caveat to record: `GameController` is a system framework and *may* be used
+> directly for a standalone non-game MetalUI app later, but for this project the
+> host owns input and injects it. Keep `GameController` out of the `MetalUI`
+> target for now.
+
+---
+
+## 12. Animation
+
+Retained per-id state carries animation phase; `MUIAnimation` provides spring
+and easing curves driven by the renderer's frame delta. This is how the polish
+survives the move: BotW pill pop-ins, slot-anchored selection growth, fades on
+input-mode change are expressed as target values on retained widgets, not as
+imperative code in a renderer. v1 curves: `spring(response:damping:)` and
+`easeOut`. The selection indicator's "confirmed" green-tint state
+(CreationFeature-only today) becomes a themeable indicator variant.
+
+---
+
+## 13. What stays out, and the accepted duplication
+
+Because **both** `MercuryEngine` and `MetalUI` are zero-dependency, they cannot
+share a common SDF-window base — neither may import the other. Consequence,
+accepted deliberately:
+
+- The engine's **in-world** UI (`InteractionPrompt`, `CombatPrompt`,
+  `HUDButton`, `MiniMap`, `WindowShader`) stays in MercuryEngine, unchanged.
+- MetalUI reimplements its own panel/text/indicator primitives for **menus**.
+- There will be a small amount of primitive-level duplication *between the two
+  foundations*. This is the intentional price of keeping each independently
+  portable. Do **not** try to unify them by adding a dependency either way.
+
+Feature-specific content that stays in the feature packages: inventory/quest/
+loot renderers, class/skill/attribute (Build), race/class option content
+(Creation), icon sets, and each feature's `*State` model. MetalUI provides the
+frame + list/grid mechanics; features provide row/cell content via closures.
+
+---
+
+## 14. Shaders to author
+
+| File | Functions | Replaces |
+|------|-----------|----------|
+| `MUIPanel.metal` | `mui_panel_vertex`, `mui_panel_fragment` (SDF rounded rect, optional border) | `WindowShader.metal`, `MenuSubWindow.metal`, `Build*/Creation*` window + sub-window shaders |
+| `MUIText.metal` | `mui_text_vertex`, `mui_text_fragment` (atlas sample) | `MenuCategoryDisplay.metal` + `Build*/Creation*` category text |
+| `MUIIndicator.metal` | `mui_indicator_vertex`, `mui_indicator_fragment` | `*SubCategoryIndicator.metal` (all three) |
+
+Uniform structs shared via `MUICommon.h`. Blending matches the current setup
+(premultiplied-over: `sourceAlpha` / `oneMinusSourceAlpha` on RGB and alpha, per
+`MenuWindowRenderer.buildPipeline`).
+
+List/grid *icon* shaders (quest icons, skill icons) are **not** unified in v1 —
+their icon sets are genuinely feature-specific; leave them in the features.
+
+---
+
+## 15. Integration (how a feature adopts MetalUI)
+
+1. Feature package adds `.package(path: "../MetalUI")` and the `MetalUI`
+   product dependency (done in the Xcode UI — see §17).
+2. Feature replaces its stack of Metal renderer views with one `MUIView`:
+
+```swift
+MUIView(scene: { menuBody(menuState) },
+        metrics: .init(mode: menuState.menuMode, anchors: gameHUDAnchors),
+        theme: .game,
+        input: menuInputAdapter)          // forwards ControllerModel → MUIInputEvent
+```
+
+3. Feature deletes its window/sub-window/category/indicator/action-hint
+   renderers + shaders; keeps only content row/cell builders and its `*State`.
+
+---
+
+## 16. Phased plan (for Fable)
+
+Build the core first, prove it in isolation, then migrate the *simplest* screen
+end-to-end before touching the animation-heavy ones.
+
+- **Phase 0 — Core + harness (no game changes).** `MUIGeometry`, `MUILayout`,
+  `MUITheme`, `MUIDrawList`, `MUIRenderer`, `MUIShaderLibrary`, `MUIFontAtlas`,
+  `MUIPanel`/`MUIText` widgets, `MUIView`. Validate with an in-package SwiftUI
+  `#Preview`/demo: one panel + a text run + a themed sub-window. Unit-test
+  `Core/` (layout, metrics parity vs the ported `MenuLayoutMetrics`, focus nav)
+  with no GPU. **Gate:** demo renders; metrics tests match old values.
+  **DONE 2026-08-23** — gates verified by offscreen pixel tests + metrics
+  parity suite; snapshot tools can't capture presented Metal drawables, so
+  visual verification uses `MUIRenderer.renderImage` (also the Phase 2
+  diffing harness).
+- **Phase 1 — Focus + one real widget.** `MUIFocusEngine`, `MUIInput`,
+  `MUISelectionIndicator`, `MUICategoryBar`, `MUIActionHint`. Demo: a category
+  bar navigable by injected `MUIInputEvent`, with animated selection.
+  **DONE 2026-08-23** — plus `MUIAnimation`/`MUIRetainedStore` (§12) and the
+  dedicated `MUIIndicator.metal`. Gate proven by `MUIPhase1GateTests`:
+  injected move/confirm/pointer events change focus + selection and the
+  underline glides in verified pixels. Input vocabulary gained
+  `.categoryNext`/`.categoryPrevious` (the bumper paging in
+  `BuildNavigationDelegate`), surfaced via `MUIFocusEngine.onUnhandled`.
+- **Phase 2 — Pilot migration: CreationFeature.** It is the simplest, HUD-un-
+  flanked, most self-contained screen. Port it fully to `MUIView` behind a
+  feature flag; diff visually against the current screen. **Gate:** pixel-parity
+  + gamepad/touch parity on Creation.
+  **LANDED 2026-08-24** — `CreationMUIScreen` (CreationFeature/Views/
+  CreationMUIView.swift) behind `CreationState.useMetalUI` (default true;
+  legacy path intact for A/B). MetalUI grew what the pilot exposed:
+  `MUIContext.measureText` (atlas-backed), `MUICategoryBarLayout
+  .selectedCentered` (legacy selected-centered tabs at dual font sizes),
+  `.lineCenter` text alignment (legacy centering math), and
+  `MUICustomContent` — the encoder hook that lets feature-owned Metal
+  content (icon row, options grid, class card, SDF hints) draw inside the
+  single MUIView pass between the panel and indicator batches. Parity notes
+  recorded in the file header: legacy computes FLANKED gamepad metrics on
+  this HUD-less screen and centers on viewport midX — reproduced, not
+  fixed. Final visual sign-off: in-app A/B via the flag.
+- **Phase 3 — MenuFeature + ActionFeature (Build).** These are HUD-flanked and
+  animation-heavy. Migrate window/sub-window/category/indicator/hint; keep
+  inventory/quest/skill/attribute content as injected row/cell builders.
+  **LANDED 2026-08-24** — `MenuMUIScreen` (MenuFeature, behind
+  `MenuState.useMetalUI`) and `BuildMUIScreen` (ActionFeature, behind
+  `BuildState.useMetalUI`), both default true with the legacy stacks intact
+  for A/B. Chrome → MetalUI (incl. Menu's single/dual sub-window layouts,
+  Build's dynamic skill-point hints via MUIActionHint, both screens'
+  category text via MUICategoryBar .selectedCentered with the feature
+  fonts). Content via MUICustomContent hooks: Menu keeps icon row, coin
+  counter, inventory/quest/settings/data renderers (nav-routing brain moved
+  from MenuRenderer into MenuMUIController); Build keeps icon row, list,
+  attribute/skill detail (BuildMUIController). Creation's Phase 4 cleanup
+  is done (legacy CreationRenderer + 6 renderers + 6 shaders deleted);
+  Menu/Build cleanup follows their sign-off. Note: MUICustomDrawInfo
+  carries `device` — never call encoder.device (AGX proxies crash under
+  preview JIT).
+- **Phase 4 — Cleanup.** Delete the dead renderers/shaders from all three
+  features; confirm `MenuLayoutMetrics` no longer needed in the engine (or leave
+  a thin shim if the engine HUD still references constants). Update the docs
+  index tables.
+  **DONE 2026-08-24** — deleted per feature: Creation (CreationRenderer +
+  Window/SubWindow/CategoryDisplay/SubCategoryIndicator/CategoryTab/
+  OptionSlot renderers + 6 shaders), Menu (MenuRenderer/MetalMenuView +
+  Window/SubWindow/CategoryDisplay/SubCategoryIndicator/ActionHint
+  renderers + MenuSubCategoryIndicator.metal; shared types rescued into
+  MenuRenderTypes.swift), Build (BuildRenderer/MetalBuildView +
+  CategoryDisplay/ActionHint/SubCategoryIndicator/SubWindow/ClassContent
+  renderers + BuildShader/BuildSubWindow/BuildSubCategoryIndicator/
+  ClassContent .metal). All useMetalUI flags removed — MetalUI is the only
+  path. `MenuLayoutMetrics` stays in the engine: still public API with one
+  content consumer (InventoryContentRenderer) and the HUD anchor constants.
+
+Each phase is an independent, shippable cutover — the same incremental pattern
+used for the feature-package and engine migrations.
+
+---
+
+## 17. Groundwork / handoff checklist
+
+- [x] Create the `MetalUI` package skeleton at `../MetalUI` with the
+      `Package.swift` in §4 (zero dependencies). *(Done 2026-08-23. Deviation:
+      only `Resources/` is declared — `.metal` in `Shaders/` compiles into
+      `Bundle.module` automatically, mirroring MenuFeature's proven setup.)*
+- [x] Stub the file tree in §4; land Phase 0. *(Done 2026-08-23 — Core,
+      Render, MUIPanel/MUIText, MUIView + #Preview demo; 34 tests pass incl.
+      metrics parity vs the engine original. Focus/Input/Animation and the
+      remaining widgets are Phase 1 per §16.)*
+- [ ] **Add the package to the Xcode workspace and wire feature dependencies via
+      the Xcode UI** — per project rule, do **not** hand-edit `.pbxproj` /
+      workspace files, and Xcode is open. (Memory: `never-edit-pbxproj-directly`.)
+- [x] After Phase 0 builds, verify shaders actually landed in `Bundle.module`
+      (grep the build products / confirm `MUIShaderLibrary.make` returns
+      non-nil) before trusting a green build. (Memory:
+      `xcodeupdate-edits-can-silently-revert`.) *(Verified 2026-08-23:
+      `default.metallib` present in the built bundle; MUIShaderSmokeTests
+      loads it, resolves all four functions, and builds both pipelines.)*
+- [x] Keep `Core/` GPU-free so its tests run in CI without a device.
+      *(Core imports simd/Foundation only; GPU smoke tests skip without a
+      Metal device.)*
+
+---
+
+## 18. Open decisions for the implementer
+
+1. **SDF vs coverage font atlas** in v1 (§7). Recommendation: SDF for scale
+   crispness; coverage acceptable as a stopgap if flagged.
+2. **Where the base metrics constants live** — `MUITheme` vs `MUIMenuMetrics`.
+   Recommendation: metrics own layout numbers, theme owns colors/fonts; cross-
+   reference, don't duplicate.
+3. **Retained store keying** — string ids vs hashed path. Recommendation: typed
+   `MUIID` wrapping a string now; optimize later if profiling demands.
+4. **Whether `MUIView` drives its own display link** or the host ticks it.
+   Recommendation: `MTKView`'s built-in paused/`enableSetNeedsDisplay` control;
+   default to continuous while a menu is open, paused otherwise, to save power.
+
+---
+
+End of document.
