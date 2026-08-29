@@ -1,0 +1,10 @@
+# Xcode / SwiftPM
+.DS_Store
+.build/
+DerivedData/
+*.xcuserstate
+
+# Swift Package Manager
+.swiftpm/xcode/xcuserdata/
+.swiftpm/xcode/package.xcworkspace/xcuserdata/
+Package.resolved
