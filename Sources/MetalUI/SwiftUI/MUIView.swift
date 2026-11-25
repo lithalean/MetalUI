@@ -22,20 +22,15 @@ public struct MUIView {
     /// receives onActivate/onCancel). nil = renderer-owned engine, pointer
     /// input only.
     public var focus: MUIFocusEngine?
-    /// Host-owned artwork for MUIImage widgets. nil = renderer-owned
-    /// (empty) library.
-    public var images: MUIImageLibrary?
     /// Rebuilt each frame from host state. Receives the frame context
     /// (viewport in layout units, theme, focus, retained store) so hosts
     /// can resolve MUIMenuMetrics for the current size.
     public var scene: (MUIContext) -> MUIScene
 
     public init(theme: MUITheme = .game, focus: MUIFocusEngine? = nil,
-                images: MUIImageLibrary? = nil,
                 scene: @escaping (MUIContext) -> MUIScene) {
         self.theme = theme
         self.focus = focus
-        self.images = images
         self.scene = scene
     }
 
@@ -75,9 +70,6 @@ public struct MUIView {
         coordinator.renderer?.sceneProvider = scene
         if let focus {
             coordinator.renderer?.focus = focus
-        }
-        if let images {
-            coordinator.renderer?.images = images
         }
         // Kick one synchronous frame: snapshot environments (previews,
         // XCUI screenshots) capture before the display link's first tick.

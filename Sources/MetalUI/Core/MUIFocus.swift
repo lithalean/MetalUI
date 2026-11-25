@@ -44,6 +44,8 @@ public final class MUIFocusEngine: MUIInputHost {
     private var actions: [MUIID: () -> Void] = [:]
     private var pendingActions: [MUIID: () -> Void] = [:]
     private var clipStack: [MUIRect] = []
+    /// `.scroll` deltas accumulated since the last `consumeScroll()`.
+    private var pendingScroll: Float = 0
 
     public init() {}
 
@@ -130,6 +132,13 @@ public final class MUIFocusEngine: MUIInputHost {
         focusables.first(where: { $0.id == id })?.frame
     }
 
+    /// Returns the `.scroll` delta accumulated since the last call and
+    /// resets it. Scrolling widgets (MUIGrid) drain this while emitting.
+    public func consumeScroll() -> Float {
+        defer { pendingScroll = 0 }
+        return pendingScroll
+    }
+
     // MARK: - Input (MUIInputHost)
 
     public func send(_ event: MUIInputEvent) {
@@ -165,7 +174,11 @@ public final class MUIFocusEngine: MUIInputHost {
             }
             pressedID = nil
 
-        case .secondary, .tertiary, .categoryNext, .categoryPrevious, .scroll:
+        case .scroll(let delta):
+            pendingScroll += delta
+            onUnhandled?(event)
+
+        case .secondary, .tertiary, .categoryNext, .categoryPrevious:
             onUnhandled?(event)
         }
     }

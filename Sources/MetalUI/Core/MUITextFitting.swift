@@ -1,5 +1,5 @@
 //
-//  MUITextLayout.swift
+//  MUITextFitting.swift
 //  MetalUI
 //
 //  Text fitting on top of MUIContext's measurement: truncation with an
