@@ -21,6 +21,7 @@ import Foundation
 nonisolated public struct MUIFont: Hashable, Sendable {
     public enum Source: Hashable, Sendable {
         case system                 // platform system font
+        case boldSystem             // platform emphasized (bold) system font
         case named(String)          // installed / registered font by PostScript name
         case data(Data)             // raw .otf/.ttf data from the host's bundle
     }
@@ -40,6 +41,10 @@ nonisolated public struct MUIFont: Hashable, Sendable {
 
     public static func system(pointSize: Float) -> MUIFont {
         MUIFont(source: .system, pointSize: pointSize)
+    }
+
+    public static func boldSystem(pointSize: Float) -> MUIFont {
+        MUIFont(source: .boldSystem, pointSize: pointSize)
     }
 
     private init(source: Source, pointSize: Float) {

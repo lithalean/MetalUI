@@ -36,6 +36,9 @@ public final class MUIRenderer: NSObject, MTKViewDelegate {
     public var focus = MUIFocusEngine()
     /// Retained per-widget animation state (scroll/focus/animation phase).
     public let store = MUIRetainedStore()
+    /// Host-owned artwork behind MUIImage refs (defaults to an empty,
+    /// renderer-owned library).
+    public var images = MUIImageLibrary()
     /// Tests override this for deterministic animation stepping.
     var fixedDeltaTime: Float?
 
@@ -48,7 +51,30 @@ public final class MUIRenderer: NSObject, MTKViewDelegate {
     private let bufferPool: MUIBufferPool
     private var pipelines: MUIPipelineCache?
     private var samplerState: MTLSamplerState?
+    private var imageSamplerState: MTLSamplerState?
+    private let textureLoader: MTKTextureLoader
     private var atlases: [MUIFont: MUIFontAtlas] = [:]
+
+    /// One batch region: everything between clip changes / layer breaks.
+    private struct Segment {
+        let scissor: MUIRect?
+        var panels: [MUIPanelInstance] = []
+        var indicators: [MUIIndicatorInstance] = []
+        var customHooks: [MUIEncodeHook] = []
+        var imageRuns: [(ref: MUIImageRef, instances: [MUIImageInstance])] = []
+        var imageRunIndex: [MUIImageRef: Int] = [:]
+        var glyphRuns: [(font: MUIFont, instances: [MUIGlyphInstance])] = []
+        var glyphRunIndex: [MUIFont: Int] = [:]
+
+        init(scissor: MUIRect?) {
+            self.scissor = scissor
+        }
+
+        var isEmpty: Bool {
+            panels.isEmpty && indicators.isEmpty && customHooks.isEmpty
+                && imageRuns.isEmpty && glyphRuns.isEmpty
+        }
+    }
 
     private let inFlight = DispatchSemaphore(value: MUIBufferPool.maxFramesInFlight)
     private var frameIndex = 0
@@ -61,6 +87,7 @@ public final class MUIRenderer: NSObject, MTKViewDelegate {
         self.device = device
         self.commandQueue = queue
         self.bufferPool = MUIBufferPool(device: device)
+        self.textureLoader = MTKTextureLoader(device: device)
         super.init()
 
         if let library = MUIShaderLibrary.make(device) {
@@ -73,6 +100,10 @@ public final class MUIRenderer: NSObject, MTKViewDelegate {
         samplerDesc.sAddressMode = .clampToEdge
         samplerDesc.tAddressMode = .clampToEdge
         self.samplerState = device.makeSamplerState(descriptor: samplerDesc)
+
+        // Images are mipmapped (posters drawn far below decoded size)
+        samplerDesc.mipFilter = .linear
+        self.imageSamplerState = device.makeSamplerState(descriptor: samplerDesc)
     }
 
     // MARK: - MTKViewDelegate
@@ -143,17 +174,23 @@ public final class MUIRenderer: NSObject, MTKViewDelegate {
         assert(list.clipDepth == 0, "MUIDrawList clip push/pop unbalanced")
         guard !list.isEmpty else { return }
 
-        // 2. Batch by primitive kind (instances per pipeline, glyphs per font)
-        var panelInstances: [MUIPanelInstance] = []
-        var indicatorInstances: [MUIIndicatorInstance] = []
-        var customHooks: [MUIEncodeHook] = []
-        var glyphRuns: [(font: MUIFont, instances: [MUIGlyphInstance])] = []
-        var glyphRunIndex: [MUIFont: Int] = [:]
+        // 2. Batch by primitive kind (instances per pipeline, glyphs per font,
+        //    images per texture) within segments. A segment ends at every
+        //    clip push/pop and layer break, so later segments draw above
+        //    earlier ones and each segment gets one scissor rect.
+        var segments: [Segment] = []
+        var current = Segment(scissor: nil)
+        var clipStack: [MUIRect] = []
+
+        func finishSegment() {
+            if !current.isEmpty { segments.append(current) }
+            current = Segment(scissor: clipStack.last)
+        }
 
         for command in list.commands {
             switch command {
             case .panel(let cmd):
-                panelInstances.append(MUIPanelInstance(
+                current.panels.append(MUIPanelInstance(
                     center: cmd.rect.center.simd,
                     halfSize: simd_float2(cmd.rect.width * 0.5, cmd.rect.height * 0.5),
                     fillColor: cmd.color.simd,
@@ -162,11 +199,26 @@ public final class MUIRenderer: NSObject, MTKViewDelegate {
                     borderWidth: cmd.borderWidth))
 
             case .indicator(let cmd):
-                indicatorInstances.append(MUIIndicatorInstance(
+                current.indicators.append(MUIIndicatorInstance(
                     center: cmd.rect.center.simd,
                     halfSize: simd_float2(cmd.rect.width * 0.5, cmd.rect.height * 0.5),
                     color: (cmd.confirmed ? theme.confirmedSelectionColor : cmd.color).simd,
                     cornerRadius: cmd.cornerRadius))
+
+            case .image(let cmd):
+                guard let imageSize = images.size(of: cmd.image) else { continue }
+                let instance = MUIImageInstance(
+                    center: cmd.rect.center.simd,
+                    halfSize: simd_float2(cmd.rect.width * 0.5, cmd.rect.height * 0.5),
+                    uvRect: Self.uvRect(for: cmd, imageSize: imageSize),
+                    cornerRadius: cmd.cornerRadius,
+                    opacity: cmd.opacity)
+                if let index = current.imageRunIndex[cmd.image] {
+                    current.imageRuns[index].instances.append(instance)
+                } else {
+                    current.imageRunIndex[cmd.image] = current.imageRuns.count
+                    current.imageRuns.append((cmd.image, [instance]))
+                }
 
             case .text(let cmd):
                 guard let atlas = atlas(for: cmd.font) else { continue }
@@ -183,14 +235,14 @@ public final class MUIRenderer: NSObject, MTKViewDelegate {
                 let color = cmd.color.simd
                 let quads = atlas.glyphQuads(for: cmd.text, baselineAt: baseline)
                 let index: Int
-                if let existing = glyphRunIndex[cmd.font] {
+                if let existing = current.glyphRunIndex[cmd.font] {
                     index = existing
                 } else {
-                    index = glyphRuns.count
-                    glyphRunIndex[cmd.font] = index
-                    glyphRuns.append((cmd.font, []))
+                    index = current.glyphRuns.count
+                    current.glyphRunIndex[cmd.font] = index
+                    current.glyphRuns.append((cmd.font, []))
                 }
-                glyphRuns[index].instances.append(contentsOf: quads.map { quad in
+                current.glyphRuns[index].instances.append(contentsOf: quads.map { quad in
                     MUIGlyphInstance(origin: quad.rect.origin.simd,
                                      size: quad.rect.size.simd,
                                      uvRect: quad.uv,
@@ -199,15 +251,24 @@ public final class MUIRenderer: NSObject, MTKViewDelegate {
 
             case .custom(let cmd):
                 if let hook = cmd.payload as? MUIEncodeHook {
-                    customHooks.append(hook)
+                    current.customHooks.append(hook)
                 }
 
-            case .clip:
-                // Scissor batching arrives with MUIList/MUIGrid (Phase 3);
-                // nothing emits clips yet.
-                continue
+            case .clip(let rect):
+                if let rect {
+                    // Nested clips intersect with the enclosing clip
+                    clipStack.append(clipStack.last.map { Self.intersection($0, rect) } ?? rect)
+                } else if !clipStack.isEmpty {
+                    clipStack.removeLast()
+                }
+                finishSegment()
+
+            case .layer:
+                finishSegment()
             }
         }
+        finishSegment()
+        guard !segments.isEmpty else { return }
 
         // 3. One encoder, one present
         guard let panelPipeline = pipelines.pipeline(for: .panel, pixelFormat: pixelFormat,
@@ -215,7 +276,9 @@ public final class MUIRenderer: NSObject, MTKViewDelegate {
               let indicatorPipeline = pipelines.pipeline(for: .indicator, pixelFormat: pixelFormat,
                                                          sampleCount: sampleCount),
               let textPipeline = pipelines.pipeline(for: .text, pixelFormat: pixelFormat,
-                                                    sampleCount: sampleCount) else { return }
+                                                    sampleCount: sampleCount),
+              let imagePipeline = pipelines.pipeline(for: .image, pixelFormat: pixelFormat,
+                                                     sampleCount: sampleCount) else { return }
 
         inFlight.wait()
         frameIndex += 1
@@ -233,46 +296,77 @@ public final class MUIRenderer: NSObject, MTKViewDelegate {
         commandBuffer.addCompletedHandler { _ in semaphore.signal() }
 
         let uniforms = MUIFrameUniforms(viewportSize: viewport.simd, pointScale: 1)
-        let frameUniforms = bufferPool.allocate(uniforms)
-
-        if !panelInstances.isEmpty,
-           let instances = bufferPool.allocate(panelInstances),
-           let frameUniforms {
-            encoder.setRenderPipelineState(panelPipeline)
-            encoder.setVertexBuffer(instances.buffer, offset: instances.offset, index: 0)
-            encoder.setVertexBuffer(frameUniforms.buffer, offset: frameUniforms.offset, index: 1)
-            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6,
-                                   instanceCount: panelInstances.count)
+        guard let frameUniforms = bufferPool.allocate(uniforms) else {
+            encoder.endEncoding()
+            commandBuffer.commit()
+            return
         }
+        let fullScissor = MTLScissorRect(x: 0, y: 0,
+                                         width: max(1, Int(viewport.width)),
+                                         height: max(1, Int(viewport.height)))
 
-        // Feature-owned content draws over the chrome panels, under
-        // indicators/text. Hooks may change any encoder state.
-        for hook in customHooks {
-            hook.encode(MUICustomDrawInfo(encoder: encoder, device: device,
-                                          viewportSize: viewport))
-        }
+        for segment in segments {
+            // Layout units are drawable pixels (pointScale 1), so a clip
+            // rect maps straight onto the scissor after clamping.
+            if let clip = segment.scissor {
+                guard let scissor = Self.scissorRect(for: clip, viewport: viewport) else { continue }
+                encoder.setScissorRect(scissor)
+            } else {
+                encoder.setScissorRect(fullScissor)
+            }
 
-        if !indicatorInstances.isEmpty,
-           let instances = bufferPool.allocate(indicatorInstances),
-           let frameUniforms {
-            encoder.setRenderPipelineState(indicatorPipeline)
-            encoder.setVertexBuffer(instances.buffer, offset: instances.offset, index: 0)
-            encoder.setVertexBuffer(frameUniforms.buffer, offset: frameUniforms.offset, index: 1)
-            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6,
-                                   instanceCount: indicatorInstances.count)
-        }
-
-        if let samplerState, let frameUniforms {
-            for run in glyphRuns where !run.instances.isEmpty {
-                guard let atlas = atlases[run.font],
-                      let instances = bufferPool.allocate(run.instances) else { continue }
-                encoder.setRenderPipelineState(textPipeline)
+            if !segment.panels.isEmpty,
+               let instances = bufferPool.allocate(segment.panels) {
+                encoder.setRenderPipelineState(panelPipeline)
                 encoder.setVertexBuffer(instances.buffer, offset: instances.offset, index: 0)
                 encoder.setVertexBuffer(frameUniforms.buffer, offset: frameUniforms.offset, index: 1)
-                encoder.setFragmentTexture(atlas.texture, index: 0)
-                encoder.setFragmentSamplerState(samplerState, index: 0)
                 encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6,
-                                       instanceCount: run.instances.count)
+                                       instanceCount: segment.panels.count)
+            }
+
+            // Images sit on their panels (poster over its placeholder/glow)
+            if let imageSamplerState {
+                for run in segment.imageRuns {
+                    guard let texture = images.texture(for: run.ref, loader: textureLoader),
+                          let instances = bufferPool.allocate(run.instances) else { continue }
+                    encoder.setRenderPipelineState(imagePipeline)
+                    encoder.setVertexBuffer(instances.buffer, offset: instances.offset, index: 0)
+                    encoder.setVertexBuffer(frameUniforms.buffer, offset: frameUniforms.offset, index: 1)
+                    encoder.setFragmentTexture(texture, index: 0)
+                    encoder.setFragmentSamplerState(imageSamplerState, index: 0)
+                    encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6,
+                                           instanceCount: run.instances.count)
+                }
+            }
+
+            // Feature-owned content draws over the chrome panels, under
+            // indicators/text. Hooks may change any encoder state.
+            for hook in segment.customHooks {
+                hook.encode(MUICustomDrawInfo(encoder: encoder, device: device,
+                                              viewportSize: viewport))
+            }
+
+            if !segment.indicators.isEmpty,
+               let instances = bufferPool.allocate(segment.indicators) {
+                encoder.setRenderPipelineState(indicatorPipeline)
+                encoder.setVertexBuffer(instances.buffer, offset: instances.offset, index: 0)
+                encoder.setVertexBuffer(frameUniforms.buffer, offset: frameUniforms.offset, index: 1)
+                encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6,
+                                       instanceCount: segment.indicators.count)
+            }
+
+            if let samplerState {
+                for run in segment.glyphRuns where !run.instances.isEmpty {
+                    guard let atlas = atlases[run.font],
+                          let instances = bufferPool.allocate(run.instances) else { continue }
+                    encoder.setRenderPipelineState(textPipeline)
+                    encoder.setVertexBuffer(instances.buffer, offset: instances.offset, index: 0)
+                    encoder.setVertexBuffer(frameUniforms.buffer, offset: frameUniforms.offset, index: 1)
+                    encoder.setFragmentTexture(atlas.texture, index: 0)
+                    encoder.setFragmentSamplerState(samplerState, index: 0)
+                    encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6,
+                                           instanceCount: run.instances.count)
+                }
             }
         }
 
@@ -284,6 +378,46 @@ public final class MUIRenderer: NSObject, MTKViewDelegate {
         if waitUntilCompleted {
             commandBuffer.waitUntilCompleted()
         }
+    }
+
+    // MARK: - Geometry helpers
+
+    /// Texture UVs for an image command's content mode. `.fill` crops the
+    /// overflowing axis symmetrically so the image covers the rect.
+    private static func uvRect(for cmd: MUIImageCmd, imageSize: MUISize) -> simd_float4 {
+        switch cmd.contentMode {
+        case .stretch:
+            return simd_float4(0, 0, 1, 1)
+        case .fill:
+            guard imageSize.width > 0, imageSize.height > 0,
+                  cmd.rect.width > 0, cmd.rect.height > 0 else { return simd_float4(0, 0, 1, 1) }
+            let imageAspect = imageSize.width / imageSize.height
+            let rectAspect = cmd.rect.width / cmd.rect.height
+            if imageAspect > rectAspect {
+                let w = rectAspect / imageAspect
+                return simd_float4((1 - w) * 0.5, 0, w, 1)
+            } else {
+                let h = imageAspect / rectAspect
+                return simd_float4(0, (1 - h) * 0.5, 1, h)
+            }
+        }
+    }
+
+    private static func intersection(_ a: MUIRect, _ b: MUIRect) -> MUIRect {
+        let minX = max(a.minX, b.minX), minY = max(a.minY, b.minY)
+        let maxX = min(a.maxX, b.maxX), maxY = min(a.maxY, b.maxY)
+        return MUIRect(x: minX, y: minY, width: max(0, maxX - minX), height: max(0, maxY - minY))
+    }
+
+    /// Clip rect → scissor in render-target pixels, clamped to the target.
+    /// nil when the clip is empty (the segment is skipped entirely).
+    private static func scissorRect(for clip: MUIRect, viewport: MUISize) -> MTLScissorRect? {
+        let minX = max(0, Int(clip.minX.rounded(.down)))
+        let minY = max(0, Int(clip.minY.rounded(.down)))
+        let maxX = min(Int(viewport.width), Int(clip.maxX.rounded(.up)))
+        let maxY = min(Int(viewport.height), Int(clip.maxY.rounded(.up)))
+        guard maxX > minX, maxY > minY else { return nil }
+        return MTLScissorRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
     }
 
     // MARK: - Atlas cache

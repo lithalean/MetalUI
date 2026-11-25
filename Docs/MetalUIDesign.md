@@ -6,6 +6,9 @@
 //  retained-mode UI kit for full-screen Metal applications.
 //  Authored: August 23, 2026 (design phase — no code exists yet)
 //  Handoff: groundwork spec for implementation (Fable).
+//  Updated: September 27, 2026 — MetalUI is now the shared shader-primitive
+//  foundation: SDFPrimitives.h + generic PlayStation/Xbox/Status glyphs moved
+//  here from MercuryEngine, consumed via MSL #include (no Swift dep). See §13 + §19.
 //
 //  Use with: GameName/MasterIndex.md and MercuryEngine/Docs/EngineIndex.md
 //  for the surrounding project context.
@@ -144,6 +147,8 @@ MetalUI/                                  # sibling of MercuryEngine
 │   │   └── MUIView.swift                 # UI/NSViewRepresentable → MTKView
 │   ├── Shaders/
 │   │   ├── MUICommon.h                   # shared uniform structs (Swift ↔ MSL)
+│   │   ├── SDFPrimitives.h               # shared SDF math (moved from engine 2026-09-27; §19)
+│   │   ├── Icons/                        # generic glyph headers: PlayStation, Xbox, Status (§19)
 │   │   ├── MUIPanel.metal                # SDF rounded rect (border optional)
 │   │   ├── MUIText.metal                 # font-atlas text
 │   │   └── MUIIndicator.metal            # selection SDF
@@ -414,18 +419,20 @@ imperative code in a renderer. v1 curves: `spring(response:damping:)` and
 
 ---
 
-## 13. What stays out, and the accepted duplication
+## 13. What stays out, and the shared SDF foundation
 
-Because **both** `MercuryEngine` and `MetalUI` are zero-dependency, they cannot
-share a common SDF-window base — neither may import the other. Consequence,
-accepted deliberately:
+The **zero-dependency** rule is about *Swift package* dependencies. MSL headers
+are shared a different way — by file-relative `#include` — so MetalUI can own the
+generic SDF foundation without either package importing the other (see §19).
+As of 2026-09-27:
 
-- The engine's **in-world** UI (`InteractionPrompt`, `CombatPrompt`,
-  `HUDButton`, `MiniMap`, `WindowShader`) stays in MercuryEngine, unchanged.
-- MetalUI reimplements its own panel/text/indicator primitives for **menus**.
-- There will be a small amount of primitive-level duplication *between the two
-  foundations*. This is the intentional price of keeping each independently
-  portable. Do **not** try to unify them by adding a dependency either way.
+- The generic SDF math (`SDFPrimitives.h`) and generic controller/status glyphs
+  (`PlayStation`/`Xbox`/`Status`) live in **MetalUI** and are `#include`d from
+  there by both the engine and the features. No duplication; single source of truth.
+- The engine's **in-world** UI *behavior* (`InteractionPrompt`, `CombatPrompt`,
+  `HUDButton`, `MiniMap`, `WindowShader`) stays in MercuryEngine — it just draws
+  with MetalUI's shared primitives now.
+- MetalUI keeps its own panel/text/indicator *widget* pipelines for **menus**.
 
 Feature-specific content that stays in the feature packages: inventory/quest/
 loot renderers, class/skill/attribute (Build), race/class option content
@@ -584,6 +591,45 @@ used for the feature-package and engine migrations.
 4. **Whether `MUIView` drives its own display link** or the host ticks it.
    Recommendation: `MTKView`'s built-in paused/`enableSetNeedsDisplay` control;
    default to continuous while a menu is open, paused otherwise, to save power.
+
+---
+
+## 19. Shared shader headers (SDF primitives + generic icons)
+
+*Added 2026-09-27.* MetalUI is the bottom of the stack, so it owns the generic,
+game-agnostic shader building blocks — the SF-Symbols model: a foundation every
+layer above references. Moved here from MercuryEngine and now MetalUI-owned:
+
+| Header | Contents |
+|--------|----------|
+| `Shaders/SDFPrimitives.h` | shared SDF math (`sdfLine`, `sdfCircle`, `sdfSegment`, `sdfUnion`, `sdfIntersect`, …) |
+| `Shaders/Icons/PlayStationIcons.h` | Cross / Circle / Square / Triangle + L1/L2/R1/R2 |
+| `Shaders/Icons/XboxIcons.h` | A/B/X/Y + shoulder/trigger labels |
+| `Shaders/Icons/StatusIcons.h` | prohibition / "unavailable" overlay |
+
+Game-specific icons stay where they belong: RPG glyphs (`Class`, `ClassGroup`,
+`Attribute`, `Skill`, `Noctidial`) in MercuryEngine; per-feature sets in each
+feature package. MenuFeature/TitleFeature carry their own local primitives and
+were untouched.
+
+**Cross-package sharing is by MSL `#include`, not Swift `import`.** SPM has no
+mechanism to vend a `.metal`/`.h` header across package boundaries, so consumers
+reach these files by file-relative path into the MetalUI checkout. This adds **no**
+Swift package dependency — MetalUI stays zero-dep and the engine's package graph
+is unchanged. The trade-off: the engine's *shaders* no longer compile without
+MetalUI present as a sibling checkout (accepted — every Mercury game ships both).
+Include depths (all resolve to the one MetalUI copy; its include guard dedupes
+when several paths converge in a single metallib):
+
+| Consumer location | Path to MetalUI |
+|-------------------|-----------------|
+| engine `.metal` at `Rendering/Shaders/` | `../../../../../MetalUI/Sources/MetalUI/Shaders/…` (5×`../`) |
+| engine icon headers at `Rendering/Shaders/Icons/` | `../../../../../../MetalUI/…` (6×`../`) |
+| feature icon headers at `<F>/Sources/<F>/Shaders/Icons/` | `../../../../../MetalUI/…` (5×`../`) |
+| headers inside MetalUI's own `Icons/` | `../SDFPrimitives.h` (layout mirrored, so unchanged) |
+
+This supersedes the "accepted primitive-level duplication" originally described
+in §13.
 
 ---
 

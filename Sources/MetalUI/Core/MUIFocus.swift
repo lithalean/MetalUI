@@ -34,8 +34,27 @@ public final class MUIFocusEngine: MUIInputHost {
     private var focusables: [(id: MUIID, frame: MUIRect)] = []
     private var pending: [(id: MUIID, frame: MUIRect)] = []
     private var pressedID: MUIID?
+    /// `.scroll` deltas accumulated since the last consumeScroll() — a
+    /// scrolling widget (MUIGrid) drains them while emitting.
+    private var pendingScroll: Float = 0
 
     public init() {}
+
+    // MARK: - Host control
+
+    /// Moves focus programmatically (e.g. to an overlay's primary button
+    /// when it opens). The target may register later this frame; if it
+    /// never does, endFrame falls back to the first focusable.
+    public func focus(_ id: MUIID?) {
+        setFocus(id)
+    }
+
+    /// Returns and clears the accumulated scroll delta (layout units,
+    /// positive = content moves up / reveals what's below).
+    public func consumeScroll() -> Float {
+        defer { pendingScroll = 0 }
+        return pendingScroll
+    }
 
     // MARK: - Frame lifecycle (called by the renderer)
 
@@ -98,7 +117,11 @@ public final class MUIFocusEngine: MUIInputHost {
             }
             pressedID = nil
 
-        case .secondary, .tertiary, .categoryNext, .categoryPrevious, .scroll:
+        case .scroll(let delta):
+            pendingScroll += delta
+            onUnhandled?(event)
+
+        case .secondary, .tertiary, .categoryNext, .categoryPrevious:
             onUnhandled?(event)
         }
     }
@@ -111,7 +134,10 @@ public final class MUIFocusEngine: MUIInputHost {
             return
         }
 
-        var best: (id: MUIID, score: Float)?
+        // Candidates inside the 45° cone of the direction always beat ones
+        // outside it — otherwise a neighbor slightly right of center in the
+        // row below outscores the tab directly to the right.
+        var best: (id: MUIID, inCone: Bool, score: Float)?
         for candidate in focusables where candidate.id != focusedID {
             let dx = candidate.frame.midX - from.midX
             let dy = candidate.frame.midY - from.midY   // +Y down
@@ -128,8 +154,13 @@ public final class MUIFocusEngine: MUIInputHost {
             guard primary > 0.5 else { continue }
             // Prefer aligned neighbors: orthogonal offset is penalized
             let score = primary + 2.5 * abs(orthogonal)
-            if best == nil || score < best!.score {
-                best = (candidate.id, score)
+            let inCone = primary >= abs(orthogonal)
+            if let current = best {
+                if (inCone && !current.inCone) || (inCone == current.inCone && score < current.score) {
+                    best = (candidate.id, inCone, score)
+                }
+            } else {
+                best = (candidate.id, inCone, score)
             }
         }
 

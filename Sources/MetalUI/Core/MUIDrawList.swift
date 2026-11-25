@@ -82,6 +82,47 @@ nonisolated public struct MUIIndicatorCmd: Sendable {
     }
 }
 
+/// Host-registered image identity. The pixels live in the renderer-side
+/// MUIImageLibrary (Render/), keyed by this ref — Core never touches
+/// CGImage/MTLTexture.
+nonisolated public struct MUIImageRef: Hashable, Sendable, ExpressibleByStringLiteral, CustomStringConvertible {
+    public let raw: String
+
+    public init(_ raw: String) {
+        self.raw = raw
+    }
+
+    public init(stringLiteral value: String) {
+        self.raw = value
+    }
+
+    public var description: String { raw }
+}
+
+nonisolated public enum MUIImageContentMode: Hashable, Sendable {
+    /// Scale to cover the rect, cropping the overflow (centered).
+    case fill
+    /// Stretch the whole image into the rect, ignoring aspect.
+    case stretch
+}
+
+nonisolated public struct MUIImageCmd: Sendable {
+    public var rect: MUIRect
+    public var image: MUIImageRef
+    public var cornerRadius: Float
+    public var opacity: Float
+    public var contentMode: MUIImageContentMode
+
+    public init(rect: MUIRect, image: MUIImageRef, cornerRadius: Float = 0,
+                opacity: Float = 1, contentMode: MUIImageContentMode = .fill) {
+        self.rect = rect
+        self.image = image
+        self.cornerRadius = cornerRadius
+        self.opacity = opacity
+        self.contentMode = contentMode
+    }
+}
+
 /// Escape hatch for feature-owned Metal content (icon grids, SDF glyph
 /// shaders) that must draw inside MetalUI's single render pass. The payload
 /// is an opaque hook the renderer interprets (Render/MUICustomContent);
@@ -102,10 +143,17 @@ public enum MUIPrimitive {
     case panel(MUIPanelCmd)
     case text(MUITextCmd)
     case indicator(MUIIndicatorCmd)
+    /// Textured quad from the host's MUIImageLibrary; drawn after panels,
+    /// before custom content, indicators, and text.
+    case image(MUIImageCmd)
     /// Push (`some rect`) / pop (`nil`) scissor for lists and grids.
     case clip(MUIRect?)
     /// Feature-owned encoding, run after panels and before indicators/text.
     case custom(MUICustomCmd)
+    /// Ends the current batch segment: everything emitted afterwards draws
+    /// above everything emitted before, regardless of primitive kind
+    /// (overlays, modal panels over a poster grid).
+    case layer
 }
 
 // MARK: - Draw List
@@ -132,6 +180,16 @@ public struct MUIDrawList {
 
     public mutating func addCustom(_ cmd: MUICustomCmd) {
         commands.append(.custom(cmd))
+    }
+
+    public mutating func addImage(_ cmd: MUIImageCmd) {
+        guard cmd.rect.width > 0, cmd.rect.height > 0, cmd.opacity > 0 else { return }
+        commands.append(.image(cmd))
+    }
+
+    /// Starts a new draw layer above everything emitted so far.
+    public mutating func addLayerBreak() {
+        commands.append(.layer)
     }
 
     public mutating func pushClip(_ rect: MUIRect) {

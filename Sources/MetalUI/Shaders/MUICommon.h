@@ -60,4 +60,16 @@ typedef struct {
     simd_float2 _pad1;
 } MUIIndicatorInstance;         // 48 bytes, 16-aligned
 
+/// One textured image quad (instanced; buffer 0). Samples texture(0) and
+/// masks it with an SDF rounded rect. uvRect pre-computes the content mode
+/// (aspect-fill crop) on the CPU.
+typedef struct {
+    simd_float2 center;         // layout units, top-left origin
+    simd_float2 halfSize;
+    simd_float4 uvRect;         // texture UV: x, y, width, height (0-1, top-left)
+    float cornerRadius;
+    float opacity;
+    simd_float2 _pad0;
+} MUIImageInstance;             // 48 bytes, 16-aligned
+
 #endif /* MUICommon_h */

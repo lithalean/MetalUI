@@ -37,6 +37,7 @@ final class MUIFontAtlas {
     private static let padding: Float = 8
     private static let characterSet =
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 .,!?'-:;\"()&/+%—–…×"
+        + "•·#@*_=[]<>’‘“”éèêëáàâäíìîïóòôöúùûüñçÉÁÓÚÑ"
 
     private init(texture: MTLTexture, glyphs: [Character: Glyph],
                  ascent: Float, descent: Float, lineHeight: Float, pointSize: Float) {
@@ -90,7 +91,24 @@ final class MUIFontAtlas {
 
     // MARK: - Baking
 
-    static func make(device: MTLDevice, font: MUIFont, atlasSize: Int = 1024) -> MUIFontAtlas? {
+    /// Smallest power-of-two atlas (1024…4096) that comfortably fits the
+    /// character set at this size — large fonts on 2× drawables (4K tvOS)
+    /// overflow a fixed 1024 atlas.
+    static func atlasSize(for font: MUIFont) -> Int {
+        // Average padded glyph cell ≈ (0.7 em wide × 1.2 em tall) + padding,
+        // with headroom for shelf-packing waste.
+        let cellW = font.pointSize * 0.7 + Self.padding * 3
+        let cellH = font.pointSize * 1.2 + Self.padding * 3
+        let needed = cellW * cellH * Float(characterSet.count) * 1.4
+        var size = 1024
+        while Float(size * size) < needed && size < 4096 {
+            size *= 2
+        }
+        return size
+    }
+
+    static func make(device: MTLDevice, font: MUIFont, atlasSize: Int? = nil) -> MUIFontAtlas? {
+        let atlasSize = atlasSize ?? Self.atlasSize(for: font)
         guard let ctFont = makeCTFont(font) else { return nil }
 
         let pointSize = CGFloat(font.pointSize)
@@ -198,6 +216,8 @@ final class MUIFontAtlas {
         switch font.source {
         case .system:
             return CTFontCreateUIFontForLanguage(.system, size, nil)
+        case .boldSystem:
+            return CTFontCreateUIFontForLanguage(.emphasizedSystem, size, nil)
         case .named(let name):
             return CTFontCreateWithName(name as CFString, size, nil)
         case .data(let data):

@@ -58,6 +58,36 @@ struct MUIFocusTests {
         #expect(focus.focusedID == "b")
     }
 
+    @Test func inConeNeighborBeatsCloserOffAxisItem() {
+        // Two stacked tab rows: from "local", right must reach "network"
+        // (210 to the right) — not "movies" in the row below, which is only
+        // 15 to the right but 74 down (outside the 45° cone).
+        let focus = MUIFocusEngine()
+        focus.beginFrame()
+        focus.register(id: "local", frame: MUIRect(center: MUIPoint(x: 855, y: 70),
+                                                   size: MUISize(width: 210, height: 64)))
+        focus.register(id: "network", frame: MUIRect(center: MUIPoint(x: 1065, y: 70),
+                                                     size: MUISize(width: 210, height: 64)))
+        focus.register(id: "movies", frame: MUIRect(center: MUIPoint(x: 870, y: 144),
+                                                    size: MUISize(width: 180, height: 56)))
+        focus.endFrame()
+
+        focus.send(.move(.right))
+        #expect(focus.focusedID == "network")
+    }
+
+    @Test func offAxisCandidateStillReachableWhenNothingInCone() {
+        // Nothing in the cone → fall back to the best off-axis candidate
+        let focus = MUIFocusEngine()
+        focus.beginFrame()
+        focus.register(id: "a", frame: MUIRect(x: 0, y: 0, width: 80, height: 40))
+        focus.register(id: "low", frame: MUIRect(x: 60, y: 200, width: 80, height: 40))
+        focus.endFrame()
+
+        focus.send(.move(.right))
+        #expect(focus.focusedID == "low")
+    }
+
     @Test func confirmActivatesFocused() {
         let focus = makeGrid()
         var activated: MUIID?
