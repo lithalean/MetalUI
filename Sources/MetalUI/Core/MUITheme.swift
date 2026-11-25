@@ -15,6 +15,15 @@ import Foundation
 
 // MARK: - Font
 
+/// System font weights (desktop/app UI). Maps onto the platform's
+/// `systemFont(ofSize:weight:)`.
+nonisolated public enum MUIFontWeight: Hashable, Sendable {
+    case regular
+    case medium
+    case semibold
+    case bold
+}
+
 /// A font reference the renderer resolves into a glyph atlas. MetalUI ships
 /// no fonts — hosts supply font data from their own bundle (design doc §7),
 /// or reference an installed/system font by name.
@@ -23,6 +32,9 @@ nonisolated public struct MUIFont: Hashable, Sendable {
         case system                 // platform system font
         case named(String)          // installed / registered font by PostScript name
         case data(Data)             // raw .otf/.ttf data from the host's bundle
+        /// Platform system font at a weight; optionally with tabular
+        /// (monospaced) digits so changing numbers don't jitter.
+        case systemWeighted(MUIFontWeight, monospacedDigits: Bool)
     }
 
     public var source: Source
@@ -40,6 +52,11 @@ nonisolated public struct MUIFont: Hashable, Sendable {
 
     public static func system(pointSize: Float) -> MUIFont {
         MUIFont(source: .system, pointSize: pointSize)
+    }
+
+    public static func system(pointSize: Float, weight: MUIFontWeight,
+                              monospacedDigits: Bool = false) -> MUIFont {
+        MUIFont(source: .systemWeighted(weight, monospacedDigits: monospacedDigits), pointSize: pointSize)
     }
 
     private init(source: Source, pointSize: Float) {

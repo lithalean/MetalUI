@@ -60,4 +60,17 @@ typedef struct {
     simd_float2 _pad1;
 } MUIIndicatorInstance;         // 48 bytes, 16-aligned
 
+/// One textured quad (instanced; buffer 0). Samples a premultiplied BGRA
+/// texture; `isTemplate` != 0 uses only its alpha, filled with `tint`.
+typedef struct {
+    simd_float2 origin;         // quad top-left, layout units
+    simd_float2 size;           // quad size, layout units
+    simd_float4 uvRect;         // texture UV: x, y, width, height (0-1, top-left)
+    simd_float4 tint;           // template fill color
+    float cornerRadius;         // rounded-corner mask, layout units
+    float isTemplate;
+    float opacity;
+    float _pad0;
+} MUIImageInstance;             // 64 bytes, 16-aligned
+
 #endif /* MUICommon_h */

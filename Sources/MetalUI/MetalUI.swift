@@ -49,17 +49,50 @@ public struct MUIContext {
     /// backs this with its glyph atlases; standalone contexts get a rough
     /// approximation (fine for tests that don't assert on text geometry).
     public let measureText: (String, MUIFont) -> Float
+    /// Vertical font metrics in layout units (atlas-backed in the renderer).
+    public let fontMetrics: (MUIFont) -> MUIFontMetrics
+    /// Retained scroll offsets; scroll views register with it while emitting.
+    public let scroll: MUIScrollEngine
+    /// Pixels per layout unit (2 on a Retina display when the host lays out
+    /// in points). Lets widgets snap hairlines and size image decodes.
+    public let contentScale: Float
+    /// Seconds (monotonic) at this frame, for time-driven animation.
+    public let time: Double
+    private let redrawRequest: (() -> Void)?
 
     public init(viewportSize: MUISize, theme: MUITheme,
                 store: MUIRetainedStore, focus: MUIFocusEngine,
-                measureText: ((String, MUIFont) -> Float)? = nil) {
+                measureText: ((String, MUIFont) -> Float)? = nil,
+                fontMetrics: ((MUIFont) -> MUIFontMetrics)? = nil,
+                scroll: MUIScrollEngine = MUIScrollEngine(),
+                contentScale: Float = 1,
+                time: Double = 0,
+                requestRedraw: (() -> Void)? = nil) {
         self.viewportSize = viewportSize
         self.theme = theme
         self.store = store
         self.focus = focus
         self.measureText = measureText
             ?? { text, font in Float(text.count) * font.pointSize * 0.55 }
+        self.fontMetrics = fontMetrics ?? { font in
+            MUIFontMetrics(ascent: font.pointSize * 0.8, descent: font.pointSize * 0.2,
+                           lineHeight: font.pointSize * 1.2)
+        }
+        self.scroll = scroll
+        self.contentScale = contentScale
+        self.time = time
+        self.redrawRequest = requestRedraw
     }
+
+    /// Asks the host for another frame after this one — for time-driven
+    /// animation (spinners) and layout that settles a frame late. Hosts that
+    /// render continuously can ignore it.
+    public func requestRedraw() {
+        redrawRequest?()
+    }
+
+    /// One device pixel in layout units (hairline width).
+    public var pixel: Float { 1 / max(contentScale, 1) }
 
     /// Standalone context with fresh store/focus (tests, one-off emission).
     public init(viewportSize: MUISize, theme: MUITheme) {

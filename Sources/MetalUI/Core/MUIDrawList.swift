@@ -96,6 +96,38 @@ public struct MUICustomCmd {
     }
 }
 
+/// How an image fills its rect once its pixel size is known.
+nonisolated public enum MUIContentMode: Hashable, Sendable {
+    /// Cover the rect, cropping the overflow (posters, backdrops).
+    case fill
+    /// Fit inside the rect, preserving aspect (icons, logos).
+    case fit
+    /// Ignore aspect and fill the rect exactly.
+    case stretch
+}
+
+nonisolated public struct MUIImageCmd: Sendable {
+    public var rect: MUIRect
+    public var source: MUIImageSource
+    public var contentMode: MUIContentMode
+    /// Rounded-corner mask applied to the drawn image rect.
+    public var cornerRadius: Float
+    /// Template rendering: when set, the image's alpha is used as a mask
+    /// filled with this color (SF Symbols, monochrome icons).
+    public var tint: MUIColor?
+    public var opacity: Float
+
+    public init(rect: MUIRect, source: MUIImageSource, contentMode: MUIContentMode = .fit,
+                cornerRadius: Float = 0, tint: MUIColor? = nil, opacity: Float = 1) {
+        self.rect = rect
+        self.source = source
+        self.contentMode = contentMode
+        self.cornerRadius = cornerRadius
+        self.tint = tint
+        self.opacity = opacity
+    }
+}
+
 // MARK: - Primitive
 
 public enum MUIPrimitive {
@@ -106,6 +138,14 @@ public enum MUIPrimitive {
     case clip(MUIRect?)
     /// Feature-owned encoding, run after panels and before indicators/text.
     case custom(MUICustomCmd)
+    /// A textured quad (posters, icons). Drawn after panels, before custom
+    /// content, indicators, and text.
+    case image(MUIImageCmd)
+    /// Z-order break: everything emitted after it draws above everything
+    /// emitted before it, regardless of primitive kind. (Within one layer
+    /// the renderer batches by kind: panels → images → custom → indicators
+    /// → text.) Clip changes imply a layer break.
+    case layer
 }
 
 // MARK: - Draw List
@@ -132,6 +172,16 @@ public struct MUIDrawList {
 
     public mutating func addCustom(_ cmd: MUICustomCmd) {
         commands.append(.custom(cmd))
+    }
+
+    public mutating func addImage(_ cmd: MUIImageCmd) {
+        guard cmd.rect.width > 0, cmd.rect.height > 0 else { return }
+        commands.append(.image(cmd))
+    }
+
+    /// Starts a new z-layer (see `MUIPrimitive.layer`).
+    public mutating func beginLayer() {
+        commands.append(.layer)
     }
 
     public mutating func pushClip(_ rect: MUIRect) {

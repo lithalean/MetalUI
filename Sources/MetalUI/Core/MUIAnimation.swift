@@ -151,6 +151,12 @@ public final class MUIRetainedStore {
         return entry.value.current
     }
 
+    /// Whether any value touched this frame is still in flight — on-demand
+    /// hosts keep drawing until this turns false.
+    public var hasActiveAnimations: Bool {
+        entries.values.contains { $0.framesUntouched == 0 && !$0.value.isSettled }
+    }
+
     /// Read without declaring/advancing (tests, tooling).
     public func currentValue(_ id: MUIID, _ key: String) -> Float? {
         entries[Key(id: id, key: key)]?.value.current

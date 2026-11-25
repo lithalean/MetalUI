@@ -16,6 +16,7 @@ final class MUIPipelineCache {
         case panel
         case text
         case indicator
+        case image
     }
 
     private let device: MTLDevice
@@ -49,6 +50,9 @@ final class MUIPipelineCache {
         case .indicator:
             vertexName = "mui_indicator_vertex"
             fragmentName = "mui_indicator_fragment"
+        case .image:
+            vertexName = "mui_image_vertex"
+            fragmentName = "mui_image_fragment"
         }
 
         guard let vertexFunc = library.makeFunction(name: vertexName),

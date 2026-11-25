@@ -587,4 +587,32 @@ used for the feature-package and engine migrations.
 
 ---
 
+## 19. Desktop / AppKit layer (added 2026-11-25)
+
+MediaTool uses MetalUI as its whole app UI: an AppKit window hosting one Metal
+view, no SwiftUI. That revises the §1 non-goal ("replacing SwiftUI") for
+full-window desktop hosts. Everything below is **additive**: a game screen that
+uses none of it renders exactly as before, and the original 60 tests still pass
+(71 in total).
+
+| Area | Addition |
+|------|----------|
+| Scale | `MUIRenderer.contentScale` (default 1 = lay out in drawable pixels, as before). Desktop hosts set the backing scale to lay out in points; glyph atlases are baked at that scale |
+| Ordering | The draw list is split into segments at clip changes and `.layer` breaks (`MUIDrawList.beginLayer`, `MUILayer`). Within a segment: panels → images → custom → indicators → text. No clips/layers = one segment = the original batching |
+| Clipping | `.clip` is implemented with scissor rects (nested clips intersect). `MUIFocusEngine.pushClip` cuts focusable frames to the visible part |
+| Images | `.image(MUIImageCmd)` + `MUIImage` widget + `MUIImage.metal`; `MUIImageSource` (file with downsampling, or a preloaded `CGImage`); fill/fit/stretch, rounded corners, template tint (SF Symbols). `MUITextureCache` decodes files off the main thread |
+| Text | Any Unicode: glyphs not in the prebaked Latin set are baked on demand, with CoreText font fallback. `MUIFont.system(pointSize:weight:monospacedDigits:)`. `MUIContext.truncate` (tail/middle) and `wrap`. `MUIText(in: rect, alignment:, truncation:)` |
+| Glyph alignment | Glyph ink boxes are snapped to whole atlas pixels when baked, and quads snap to the pixel grid when drawn (baseline once per run, x per glyph). The original atlas rounded cell sizes but placed quads from unrounded bounds, which shifted each letter vertically by its own fraction of a pixel (a wavy baseline) |
+| Input | Focus engine: `hoveredID`, `pressedID`, `isHovered/isPressed`, `pointerExited()`, `focusVisible` (focus ring after keyboard nav), and `register(id:frame:onActivate:)` for per-widget actions |
+| Scrolling | `MUIScrollEngine` (retained offsets, routes scroll deltas to the region under the pointer) + `MUIScrollView` (clipped content, overlay indicator) |
+| Widgets | `MUIGroup`, `MUIClip`, `MUILayer`, `MUIScrollView`, `MUIButton` (+ `MUIControlStyle`), `MUIToggle`, `MUIProgressBar` (determinate/indeterminate), `MUIActivityIndicator` |
+| Redraw on demand | `MUIContext.requestRedraw()`, `MUIRetainedStore.hasActiveAnimations`, `MUIRenderer.onNeedsRedraw` |
+| AppKit host | `MUIHostView` (`AppKit/`): an `MTKView` that draws only when needed (scene built inside `withObservationTracking`; input, animations, image loads), maps mouse / scroll wheel / arrow keys / Return / Escape to MetalUI input, and reports file drags/drops |
+
+Tests: `MUIDesktopTests` covers the scroll engine, pointer semantics, clipped
+hit-testing, text fitting, and pixel-verified Retina scale, clipping, layers,
+images, on-demand glyphs, and the scroll view.
+
+---
+
 End of document.

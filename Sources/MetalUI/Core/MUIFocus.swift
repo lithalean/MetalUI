@@ -30,10 +30,20 @@ public final class MUIFocusEngine: MUIInputHost {
     // MARK: - State
 
     public private(set) var focusedID: MUIID?
+    /// The focusable under the pointer (nil when the pointer is over nothing
+    /// focusable or outside the view). Desktop hover highlight.
+    public private(set) var hoveredID: MUIID?
+    /// The focusable a pointer press started on, until release.
+    public private(set) var pressedID: MUIID?
+    /// True after directional/keyboard navigation, false after pointer
+    /// input — widgets draw a focus ring only while it's true.
+    public private(set) var focusVisible = false
 
     private var focusables: [(id: MUIID, frame: MUIRect)] = []
     private var pending: [(id: MUIID, frame: MUIRect)] = []
-    private var pressedID: MUIID?
+    private var actions: [MUIID: () -> Void] = [:]
+    private var pendingActions: [MUIID: () -> Void] = [:]
+    private var clipStack: [MUIRect] = []
 
     public init() {}
 
@@ -41,16 +51,53 @@ public final class MUIFocusEngine: MUIInputHost {
 
     public func beginFrame() {
         pending.removeAll(keepingCapacity: true)
+        pendingActions.removeAll(keepingCapacity: true)
+        clipStack.removeAll()
     }
 
     /// Widgets call this while emitting to declare a focusable region.
-    /// Registration order is the fallback focus order.
+    /// Registration order is the fallback focus order. Inside a clip
+    /// (`pushClip`) the frame is cut to the visible part; fully clipped
+    /// regions are not registered, so scrolled-away rows can't be hit.
     public func register(id: MUIID, frame: MUIRect) {
-        pending.append((id, frame))
+        var visible = frame
+        if let clip = clipStack.last {
+            let minX = max(frame.minX, clip.minX), maxX = min(frame.maxX, clip.maxX)
+            let minY = max(frame.minY, clip.minY), maxY = min(frame.maxY, clip.maxY)
+            guard maxX > minX, maxY > minY else { return }
+            visible = MUIRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+        }
+        pending.append((id, visible))
+    }
+
+    /// Registers a focusable with its own action, run when it's activated
+    /// (confirm while focused, or a pointer tap) before `onActivate`.
+    public func register(id: MUIID, frame: MUIRect, onActivate action: @escaping () -> Void) {
+        register(id: id, frame: frame)
+        pendingActions[id] = action
+    }
+
+    /// Clips subsequent registrations to `rect` (intersected with any outer
+    /// clip) until the matching `popClip`. Scroll views use this alongside
+    /// the draw list's clip.
+    public func pushClip(_ rect: MUIRect) {
+        if let outer = clipStack.last {
+            let minX = max(rect.minX, outer.minX), maxX = min(rect.maxX, outer.maxX)
+            let minY = max(rect.minY, outer.minY), maxY = min(rect.maxY, outer.maxY)
+            clipStack.append(MUIRect(x: minX, y: minY, width: max(0, maxX - minX), height: max(0, maxY - minY)))
+        } else {
+            clipStack.append(rect)
+        }
+    }
+
+    public func popClip() {
+        _ = clipStack.popLast()
     }
 
     public func endFrame() {
         focusables = pending
+        actions = pendingActions
+        if let hoveredID, frame(of: hoveredID) == nil { self.hoveredID = nil }
         // Keep focus valid: if the focused widget disappeared (or nothing
         // was focused yet), fall to the first focusable so gamepad nav
         // always has a starting point.
@@ -65,6 +112,20 @@ public final class MUIFocusEngine: MUIInputHost {
         focusedID == id
     }
 
+    public func isHovered(_ id: MUIID) -> Bool {
+        hoveredID == id
+    }
+
+    /// Pressed and still under the pointer (the "button held down" look).
+    public func isPressed(_ id: MUIID) -> Bool {
+        pressedID == id && hoveredID == id
+    }
+
+    /// The pointer left the view: clears hover (focus is kept).
+    public func pointerExited() {
+        hoveredID = nil
+    }
+
     public func frame(of id: MUIID) -> MUIRect? {
         focusables.first(where: { $0.id == id })?.frame
     }
@@ -74,10 +135,11 @@ public final class MUIFocusEngine: MUIInputHost {
     public func send(_ event: MUIInputEvent) {
         switch event {
         case .move(let direction):
+            focusVisible = true
             move(direction)
 
         case .confirm:
-            if let focusedID { onActivate?(focusedID) }
+            if let focusedID { activate(focusedID) }
 
         case .cancel:
             onCancel?()
@@ -85,16 +147,21 @@ public final class MUIFocusEngine: MUIInputHost {
         case .pointerMoved(let point):
             // Hover focuses; leaving a focusable does NOT clear focus
             // (gamepad focus persists alongside touch).
-            if let hit = hitTest(point) { setFocus(hit) }
+            let hit = hitTest(point)
+            hoveredID = hit
+            if let hit { setFocus(hit) }
 
         case .pointerDown(let point):
+            focusVisible = false
             pressedID = hitTest(point)
+            hoveredID = pressedID
             if let pressedID { setFocus(pressedID) }
 
         case .pointerUp(let point):
             let released = hitTest(point)
+            hoveredID = released
             if let pressedID, pressedID == released {
-                onActivate?(pressedID)
+                activate(pressedID)
             }
             pressedID = nil
 
@@ -135,6 +202,11 @@ public final class MUIFocusEngine: MUIInputHost {
 
         if let best { setFocus(best.id) }
         // No candidate in that direction: keep focus (edge of the layout).
+    }
+
+    private func activate(_ id: MUIID) {
+        actions[id]?()
+        onActivate?(id)
     }
 
     private func hitTest(_ point: MUIPoint) -> MUIID? {
