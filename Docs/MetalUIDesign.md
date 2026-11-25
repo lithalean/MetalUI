@@ -615,4 +615,20 @@ images, on-demand glyphs, and the scroll view.
 
 ---
 
+## 20. UIKit layer (added 2026-11-25)
+
+VideoPlayer also dropped SwiftUI: its whole UI on iPadOS, iOS, tvOS, and macOS
+is one Metal view. The UIKit side gets a counterpart of the §19 AppKit host.
+All additions are additive (MediaTool is unaffected).
+
+| Area | Addition |
+|------|----------|
+| UIKit host | `MUIHostView` (`UIKit/MUIHostView+UIKit.swift`, iOS + tvOS): the same on-demand `MTKView` contract as the AppKit host, laid out in points at `traitCollection.displayScale`. `layoutSafeAreaInsets` exposes the safe area in layout space |
+| Touch (iOS) | Tap → `pointerDown`/`pointerUp`; a drag past `dragThreshold` cancels the press and scrolls (scroll view under the finger, else `.scroll` for `MUIGrid`) with flick momentum; pointer hover → `pointerMoved`; hardware keys → move / confirm / cancel. `onTouchDown` lets the host consume a touch (tap outside a modal) |
+| Remote (tvOS) | Swipes and d-pad clicks → `.move`, Select → `.confirm`, Play/Pause → `.secondary`, Menu → `.cancel` only while `capturesMenuPress()` is true (otherwise the system takes the app Home). The view is focusable so presses reach it |
+| Focus | `MUIFocusEngine.focus(_:)` (programmatic focus, e.g. into a modal and back) and `cancelPress()` (a touch that became a drag). Spatial navigation prefers candidates inside the 45° cone of the direction (restored after the MediaTool merge dropped it), so → from a tab reaches the next tab rather than a closer item in the row below |
+| AppKit host | `onPointerDown` (consume a click, same role as `onTouchDown`); a scroll wheel over no scroll view falls back to `.scroll`, so `MUIGrid` scrolls with the wheel |
+
+---
+
 End of document.

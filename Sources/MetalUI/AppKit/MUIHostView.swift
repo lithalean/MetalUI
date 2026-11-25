@@ -37,6 +37,9 @@ open class MUIHostView: MTKView {
     /// A file drag moving over the view (point in layout space), or nil when
     /// it leaves / ends — for drop-target highlighting.
     public var onFileDragChange: ((MUIPoint?) -> Void)?
+    /// Called on mouse down, before MetalUI sees it. Return true to consume
+    /// the click (e.g. a click outside a modal panel closes it).
+    public var onPointerDown: ((MUIPoint) -> Bool)?
 
     /// Scroll-wheel multiplier for non-precise (notched) mice.
     public var lineScrollAmount: Float = 12
@@ -142,14 +145,27 @@ open class MUIHostView: MTKView {
 
     open override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
-        focus.send(.pointerDown(layoutPoint(fromWindow: event.locationInWindow)))
+        let point = layoutPoint(fromWindow: event.locationInWindow)
+        if onPointerDown?(point) == true {
+            clickConsumed = true
+            needsDisplay = true
+            return
+        }
+        focus.send(.pointerDown(point))
         needsDisplay = true
     }
 
     open override func mouseUp(with event: NSEvent) {
+        if clickConsumed {
+            clickConsumed = false
+            return
+        }
         focus.send(.pointerUp(layoutPoint(fromWindow: event.locationInWindow)))
         needsDisplay = true
     }
+
+    /// The current click was taken by `onPointerDown`.
+    private var clickConsumed = false
 
     open override func scrollWheel(with event: NSEvent) {
         var delta = Float(event.scrollingDeltaY)
@@ -158,6 +174,11 @@ open class MUIHostView: MTKView {
         if renderer.scroll.scroll(by: -delta, at: point) {
             // Content moved under a still pointer: refresh hover too.
             focus.send(.pointerMoved(point))
+            needsDisplay = true
+        } else if delta != 0 {
+            // No scroll view under the pointer: hand the delta to
+            // focus-driven scrollers (MUIGrid drains `.scroll`).
+            focus.send(.scroll(-delta))
             needsDisplay = true
         }
     }

@@ -50,12 +50,15 @@ struct MUIGPUTypeTests {
     }
 
     @Test func imageInstanceLayout() {
-        #expect(MemoryLayout<MUIImageInstance>.stride == 48)
+        // Must match MUIImageInstance in MUICommon.h (64 bytes, 16-aligned)
+        #expect(MemoryLayout<MUIImageInstance>.stride == 64)
         #expect(MemoryLayout<MUIImageInstance>.alignment == 16)
-        #expect(MemoryLayout<MUIImageInstance>.offset(of: \.center) == 0)
-        #expect(MemoryLayout<MUIImageInstance>.offset(of: \.halfSize) == 8)
+        #expect(MemoryLayout<MUIImageInstance>.offset(of: \.origin) == 0)
+        #expect(MemoryLayout<MUIImageInstance>.offset(of: \.size) == 8)
         #expect(MemoryLayout<MUIImageInstance>.offset(of: \.uvRect) == 16)
-        #expect(MemoryLayout<MUIImageInstance>.offset(of: \.cornerRadius) == 32)
-        #expect(MemoryLayout<MUIImageInstance>.offset(of: \.opacity) == 36)
+        #expect(MemoryLayout<MUIImageInstance>.offset(of: \.tint) == 32)
+        #expect(MemoryLayout<MUIImageInstance>.offset(of: \.cornerRadius) == 48)
+        #expect(MemoryLayout<MUIImageInstance>.offset(of: \.isTemplate) == 52)
+        #expect(MemoryLayout<MUIImageInstance>.offset(of: \.opacity) == 56)
     }
 }

@@ -49,6 +49,13 @@ public final class MUIFocusEngine: MUIInputHost {
 
     public init() {}
 
+    /// Moves focus programmatically (e.g. into a modal overlay when it
+    /// opens, and back to the item that opened it when it closes). An id
+    /// that isn't on screen next frame falls back to the first focusable.
+    public func focus(_ id: MUIID?) {
+        setFocus(id)
+    }
+
     // MARK: - Frame lifecycle (called by the renderer)
 
     public func beginFrame() {
@@ -128,6 +135,12 @@ public final class MUIFocusEngine: MUIInputHost {
         hoveredID = nil
     }
 
+    /// Abandons the current press without activating it — a touch that
+    /// turned into a scroll drag, or a cancelled touch.
+    public func cancelPress() {
+        pressedID = nil
+    }
+
     public func frame(of id: MUIID) -> MUIRect? {
         focusables.first(where: { $0.id == id })?.frame
     }
@@ -191,7 +204,10 @@ public final class MUIFocusEngine: MUIInputHost {
             return
         }
 
-        var best: (id: MUIID, score: Float)?
+        // Candidates inside the 45° cone of the direction always beat ones
+        // outside it — otherwise a neighbor slightly right of center in the
+        // row below outscores the tab directly to the right.
+        var best: (id: MUIID, inCone: Bool, score: Float)?
         for candidate in focusables where candidate.id != focusedID {
             let dx = candidate.frame.midX - from.midX
             let dy = candidate.frame.midY - from.midY   // +Y down
@@ -208,8 +224,13 @@ public final class MUIFocusEngine: MUIInputHost {
             guard primary > 0.5 else { continue }
             // Prefer aligned neighbors: orthogonal offset is penalized
             let score = primary + 2.5 * abs(orthogonal)
-            if best == nil || score < best!.score {
-                best = (candidate.id, score)
+            let inCone = primary >= abs(orthogonal)
+            if let current = best {
+                if (inCone && !current.inCone) || (inCone == current.inCone && score < current.score) {
+                    best = (candidate.id, inCone, score)
+                }
+            } else {
+                best = (candidate.id, inCone, score)
             }
         }
 
