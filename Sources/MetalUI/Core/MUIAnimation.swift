@@ -48,6 +48,15 @@ nonisolated public struct MUIAnimatedValue: Sendable {
         abs(current - target) < 0.05 && abs(velocity) < 0.5
     }
 
+    /// Jumps current + target to `value` with no motion (drag scrolling).
+    public mutating func snap(to value: Float) {
+        current = value
+        target = value
+        from = value
+        velocity = 0
+        elapsed = 0
+    }
+
     public mutating func retarget(_ newTarget: Float) {
         guard newTarget != target else { return }
         target = newTarget
@@ -160,6 +169,23 @@ public final class MUIRetainedStore {
     /// Read without declaring/advancing (tests, tooling).
     public func currentValue(_ id: MUIID, _ key: String) -> Float? {
         entries[Key(id: id, key: key)]?.value.current
+    }
+
+    /// The last declared target for (id, key) — lets a widget derive this
+    /// frame's target from last frame's (e.g. grid scroll that only moves
+    /// when focus leaves the visible rows).
+    public func targetValue(_ id: MUIID, _ key: String) -> Float? {
+        entries[Key(id: id, key: key)]?.value.target
+    }
+
+    /// Jumps (id, key) to `value` with no animation, creating the entry if
+    /// needed. Following `animate` calls continue from there.
+    public func snap(_ id: MUIID, _ key: String, to value: Float) {
+        let storeKey = Key(id: id, key: key)
+        var entry = entries[storeKey] ?? Entry(value: MUIAnimatedValue(value))
+        entry.value.snap(to: value)
+        entry.framesUntouched = 0
+        entries[storeKey] = entry
     }
 
     public func removeAll() {

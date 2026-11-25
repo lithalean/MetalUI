@@ -48,4 +48,14 @@ struct MUIGPUTypeTests {
         #expect(MemoryLayout<MUIIndicatorInstance>.offset(of: \.color) == 16)
         #expect(MemoryLayout<MUIIndicatorInstance>.offset(of: \.cornerRadius) == 32)
     }
+
+    @Test func imageInstanceLayout() {
+        #expect(MemoryLayout<MUIImageInstance>.stride == 48)
+        #expect(MemoryLayout<MUIImageInstance>.alignment == 16)
+        #expect(MemoryLayout<MUIImageInstance>.offset(of: \.center) == 0)
+        #expect(MemoryLayout<MUIImageInstance>.offset(of: \.halfSize) == 8)
+        #expect(MemoryLayout<MUIImageInstance>.offset(of: \.uvRect) == 16)
+        #expect(MemoryLayout<MUIImageInstance>.offset(of: \.cornerRadius) == 32)
+        #expect(MemoryLayout<MUIImageInstance>.offset(of: \.opacity) == 36)
+    }
 }
