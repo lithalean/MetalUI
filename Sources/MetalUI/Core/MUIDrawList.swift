@@ -102,6 +102,9 @@ nonisolated public enum MUIContentMode: Hashable, Sendable {
     case fill
     /// Fit inside the rect, preserving aspect (icons, logos).
     case fit
+    /// Fit inside the rect, preserving aspect, pinned to its bottom-leading
+    /// corner (title logos that sit on a text baseline).
+    case fitBottomLeading
     /// Ignore aspect and fill the rect exactly.
     case stretch
 }

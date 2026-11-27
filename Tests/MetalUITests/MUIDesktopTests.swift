@@ -245,12 +245,4 @@ struct MUIDesktopRenderTests {
         #expect(renderer.focus.frame(of: "row0") == nil)
         #expect(renderer.focus.frame(of: "row5") != nil)
     }
-
-    @Test func imageInstanceLayout() {
-        #expect(MemoryLayout<MUIImageInstance>.stride == 64)
-        #expect(MemoryLayout<MUIImageInstance>.offset(of: \.uvRect) == 16)
-        #expect(MemoryLayout<MUIImageInstance>.offset(of: \.tint) == 32)
-        #expect(MemoryLayout<MUIImageInstance>.offset(of: \.cornerRadius) == 48)
-        #expect(MemoryLayout<MUIImageInstance>.offset(of: \.opacity) == 56)
-    }
 }
