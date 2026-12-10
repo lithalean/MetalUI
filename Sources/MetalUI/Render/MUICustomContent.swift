@@ -23,6 +23,12 @@ public struct MUICustomDrawInfo {
     public let device: MTLDevice
     /// Drawable size in layout units (same space as everything else).
     public let viewportSize: MUISize
+    /// Render target format and sample count — custom pipelines must match
+    /// them to be encodable on `encoder`.
+    public let pixelFormat: MTLPixelFormat
+    public let sampleCount: Int
+    /// Pixels per layout unit (the renderer's `contentScale`).
+    public let contentScale: Float
 }
 
 public struct MUICustomContent: MUIWidget {

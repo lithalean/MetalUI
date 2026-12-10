@@ -73,4 +73,16 @@ typedef struct {
     float _pad0;
 } MUIImageInstance;             // 64 bytes, 16-aligned
 
+/// One glass pane (instanced; buffer 0). Samples the blurred backdrop
+/// (everything drawn before it) inside an SDF rounded rect.
+typedef struct {
+    simd_float2 center;         // layout units, top-left origin
+    simd_float2 halfSize;
+    simd_float4 tint;           // laid over the backdrop; alpha = strength
+    float cornerRadius;
+    float saturation;           // 1 = unchanged
+    float rim;                  // specular edge highlight strength
+    float refraction;           // edge lens bend, layout units
+} MUIMaterialInstance;          // 48 bytes, 16-aligned
+
 #endif /* MUICommon_h */

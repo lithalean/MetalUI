@@ -49,6 +49,10 @@ open class MUIHostView: MTKView {
     }
 
     #if os(iOS)
+    /// Hidden first responder that brings up the keyboard while a text
+    /// field edits (MUIHostView+TextInput+UIKit.swift).
+    lazy var textInputProxy = MUITextInputProxy()
+
     /// Called when a touch begins, before MetalUI sees it. Return true to
     /// consume the whole touch (e.g. a tap outside a modal panel closes it).
     public var onTouchDown: ((MUIPoint) -> Bool)?
@@ -60,6 +64,9 @@ open class MUIHostView: MTKView {
     /// Whether Menu should become `.cancel`. Return false at the top level
     /// so the system can take the app back to the Home screen.
     public var capturesMenuPress: () -> Bool = { false }
+    /// Touch-surface travel (points) per focus step during a long swipe.
+    /// A quick short swipe always moves one step.
+    public var swipeStep: CGFloat = 340
     #endif
 
     /// Fails without a Metal device. Pass `MTLCreateSystemDefaultDevice()`.
@@ -70,6 +77,7 @@ open class MUIHostView: MTKView {
 
         delegate = renderer
         colorPixelFormat = .bgra8Unorm
+        applyMUIOutputColorSpace()
         isPaused = true
         enableSetNeedsDisplay = true
         autoResizeDrawable = true
@@ -91,11 +99,11 @@ open class MUIHostView: MTKView {
         #endif
 
         #if os(tvOS)
-        for direction: UISwipeGestureRecognizer.Direction in [.up, .down, .left, .right] {
-            let swipe = UISwipeGestureRecognizer(target: self, action: #selector(swipe(_:)))
-            swipe.direction = direction
-            addGestureRecognizer(swipe)
-        }
+        // Siri Remote touch surface: a pan steps focus as the finger travels
+        // (long swipes glide across several items; short flicks move one)
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(pan(_:)))
+        pan.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirect.rawValue)]
+        addGestureRecognizer(pan)
         #endif
     }
 
@@ -218,6 +226,7 @@ open class MUIHostView: MTKView {
         switch touchPhase {
         case .pressing:
             focus.send(.pointerUp(layoutPoint(touch.location(in: self))))
+            syncTextInput()   // a tap may have started or ended editing
         case .dragging(let anchor, _, let lastTime):
             // Only flick if the finger was still moving when it lifted
             if touch.timestamp - lastTime < 0.08, abs(momentumVelocity) > 200 {
@@ -283,13 +292,55 @@ open class MUIHostView: MTKView {
     #if os(tvOS)
     open override var canBecomeFocused: Bool { true }
 
-    @objc private func swipe(_ recognizer: UISwipeGestureRecognizer) {
-        switch recognizer.direction {
-        case .up: send(.move(.up))
-        case .down: send(.move(.down))
-        case .left: send(.move(.left))
-        case .right: send(.move(.right))
-        default: break
+    /// Translation not yet turned into steps, and steps sent this gesture.
+    private var panRemainder: CGPoint = .zero
+    private var panSteps = 0
+    /// The axis a gesture locked onto (first step decides), so a diagonal
+    /// drift doesn't zig-zag focus.
+    private var panAxisIsHorizontal: Bool?
+    private var lastPanTranslation: CGPoint = .zero
+
+    @objc private func pan(_ recognizer: UIPanGestureRecognizer) {
+        let translation = recognizer.translation(in: self)
+        switch recognizer.state {
+        case .began:
+            panRemainder = .zero
+            panSteps = 0
+            panAxisIsHorizontal = nil
+            lastPanTranslation = translation
+        case .changed:
+            panRemainder.x += translation.x - lastPanTranslation.x
+            panRemainder.y += translation.y - lastPanTranslation.y
+            lastPanTranslation = translation
+            let horizontal = panAxisIsHorizontal ?? (abs(panRemainder.x) >= abs(panRemainder.y))
+            let along = horizontal ? panRemainder.x : panRemainder.y
+            if abs(along) >= swipeStep {
+                panAxisIsHorizontal = horizontal
+                step(horizontal: horizontal, positive: along > 0)
+                if horizontal { panRemainder.x -= along > 0 ? swipeStep : -swipeStep; panRemainder.y = 0 }
+                else { panRemainder.y -= along > 0 ? swipeStep : -swipeStep; panRemainder.x = 0 }
+            }
+        case .ended:
+            // A short flick that never reached a full step still moves once
+            guard panSteps == 0 else { break }
+            let velocity = recognizer.velocity(in: self)
+            let horizontal = abs(translation.x) + abs(velocity.x) * 0.1 >= abs(translation.y) + abs(velocity.y) * 0.1
+            let distance = horizontal ? translation.x : translation.y
+            let speed = horizontal ? velocity.x : velocity.y
+            if abs(distance) > 60 || abs(speed) > 700 {
+                step(horizontal: horizontal, positive: (abs(distance) > 60 ? distance : speed) > 0)
+            }
+        default:
+            break
+        }
+    }
+
+    private func step(horizontal: Bool, positive: Bool) {
+        panSteps += 1
+        if horizontal {
+            send(.move(positive ? .right : .left))
+        } else {
+            send(.move(positive ? .down : .up))
         }
     }
     #endif
@@ -369,6 +420,9 @@ open class MUIHostView: MTKView {
 
     private func send(_ event: MUIInputEvent) {
         focus.send(event)
+        #if os(iOS)
+        syncTextInput()
+        #endif
         setNeedsDisplay()
     }
 }

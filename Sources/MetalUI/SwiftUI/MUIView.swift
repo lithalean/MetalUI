@@ -51,6 +51,7 @@ public struct MUIView {
         view.delegate = coordinator.renderer
         view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
         view.colorPixelFormat = .bgra8Unorm
+        view.applyMUIOutputColorSpace()
         // false so snapshots/previews can read the drawable back; flip to
         // true if profiling ever shows it matters for a menu-sized surface.
         view.framebufferOnly = false

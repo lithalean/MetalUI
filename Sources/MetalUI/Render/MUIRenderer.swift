@@ -24,9 +24,16 @@
 //  clips or layers (every game screen) is one segment, exactly the original
 //  single-pass batching.
 //
+//  Glass (MUIMaterialCmd): a frame containing glass draws into an offscreen
+//  texture instead. At each glass group the pass ends, what's been drawn is
+//  blurred (quarter size, MPS), the panes draw sampling that blur, and the
+//  pass continues on top; finally the frame is copied to the drawable.
+//  Frames without glass take the single-pass path unchanged.
+//
 
 import Metal
 import MetalKit
+import MetalPerformanceShaders
 import QuartzCore
 import simd
 
@@ -72,6 +79,10 @@ public final class MUIRenderer: NSObject, MTKViewDelegate {
     private var pipelines: MUIPipelineCache?
     private var samplerState: MTLSamplerState?
     private var atlases: [AtlasKey: MUIFontAtlas] = [:]
+    // Glass (MUIMaterialCmd): offscreen frame + blur, made on first use
+    private var offscreen: OffscreenTargets?
+    private var downscaler: MPSImageBilinearScale?
+    private var blurKernels: [Int: MPSImageGaussianBlur] = [:]
 
     private let inFlight = DispatchSemaphore(value: MUIBufferPool.maxFramesInFlight)
     private var frameIndex = 0
@@ -209,13 +220,14 @@ public final class MUIRenderer: NSObject, MTKViewDelegate {
         scheduleRedrawIfNeeded()
         guard !list.isEmpty else { return }
 
-        // 2. Split into segments; batch by primitive kind within each
-        var segments: [Segment] = []
+        // 2. Split into steps: segments (batched by primitive kind) and glass
+        //    groups (panes over a blur of everything before them)
+        var steps: [Step] = []
         var current = Segment()
         var clipStack: [MUIRect] = []
 
         func startSegment() {
-            if !current.isEmpty { segments.append(current) }
+            if !current.isEmpty { steps.append(.segment(current)) }
             current = Segment()
             if let clip = clipStack.last {
                 current.scissor = scissorRect(for: clip, pixelSize: pixelSize)
@@ -235,6 +247,24 @@ public final class MUIRenderer: NSObject, MTKViewDelegate {
                 continue
             case .layer:
                 startSegment()
+                continue
+            case .material(let cmd):
+                guard !current.isClippedAway else { continue }
+                startSegment()
+                let instance = MUIMaterialInstance(
+                    center: cmd.rect.center.simd,
+                    halfSize: simd_float2(cmd.rect.width * 0.5, cmd.rect.height * 0.5),
+                    tint: cmd.tint.simd, cornerRadius: cmd.cornerRadius,
+                    saturation: cmd.saturation, rim: cmd.rim, refraction: cmd.refraction)
+                // Panes with nothing drawn between them share one blur
+                if case .materials(var group)? = steps.last, Self.sameScissor(group.scissor, current.scissor) {
+                    group.instances.append(instance)
+                    group.blur = max(group.blur, cmd.blur)
+                    steps[steps.count - 1] = .materials(group)
+                } else {
+                    steps.append(.materials(MaterialGroup(scissor: current.scissor, blur: cmd.blur,
+                                                          instances: [instance])))
+                }
                 continue
             default:
                 break
@@ -302,46 +332,61 @@ public final class MUIRenderer: NSObject, MTKViewDelegate {
                     current.hooks.append(hook)
                 }
 
-            case .clip, .layer:
+            case .clip, .layer, .material:
                 continue
             }
         }
-        if !current.isEmpty { segments.append(current) }
-        guard !segments.isEmpty else { return }
+        if !current.isEmpty { steps.append(.segment(current)) }
+        guard !steps.isEmpty else { return }
 
-        // 3. One encoder, one present
+        // 3. Encode: one pass, or (with glass) an offscreen pass broken at
+        //    each glass group, then a copy to the drawable
         guard let panelPipeline = pipelines.pipeline(for: .panel, pixelFormat: pixelFormat,
                                                      sampleCount: sampleCount),
               let indicatorPipeline = pipelines.pipeline(for: .indicator, pixelFormat: pixelFormat,
                                                          sampleCount: sampleCount),
               let textPipeline = pipelines.pipeline(for: .text, pixelFormat: pixelFormat,
                                                     sampleCount: sampleCount) else { return }
-        let usesImages = segments.contains { !$0.imageRuns.isEmpty }
+        let usesImages = steps.contains { if case .segment(let segment) = $0 { return !segment.imageRuns.isEmpty }; return false }
         let imagePipeline = usesImages
             ? pipelines.pipeline(for: .image, pixelFormat: pixelFormat, sampleCount: sampleCount)
             : nil
-        let usesScissor = segments.contains { $0.scissor != nil }
+        let usesScissor = steps.contains {
+            switch $0 {
+            case .segment(let segment): return segment.scissor != nil
+            case .materials(let group): return group.scissor != nil
+            }
+        }
         let fullScissor = MTLScissorRect(x: 0, y: 0, width: Int(pixelSize.width), height: Int(pixelSize.height))
+        let hasGlass = steps.contains { if case .materials = $0 { return true }; return false }
+
+        // Glass needs a single-sampled offscreen target and MPS; otherwise
+        // panes draw as their tint, made opaque (the "solid" look)
+        var glass: (targets: OffscreenTargets, material: MTLRenderPipelineState,
+                    composite: MTLRenderPipelineState)?
+        if hasGlass, sampleCount == 1, MPSSupportsMTLDevice(device),
+           let targets = offscreenTargets(pixelSize: pixelSize, pixelFormat: pixelFormat),
+           let material = pipelines.pipeline(for: .material, pixelFormat: pixelFormat),
+           let composite = pipelines.pipeline(for: .composite, pixelFormat: pixelFormat) {
+            glass = (targets, material, composite)
+        }
 
         inFlight.wait()
         frameIndex += 1
         bufferPool.beginFrame(frameIndex)
 
-        guard let commandBuffer = commandQueue.makeCommandBuffer(),
-              let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: descriptor) else {
+        guard let commandBuffer = commandQueue.makeCommandBuffer() else {
             inFlight.signal()
             return
         }
         commandBuffer.label = "MetalUI.frame"
-        encoder.label = "MetalUI.pass"
-
         let semaphore = inFlight
         commandBuffer.addCompletedHandler { _ in semaphore.signal() }
 
         let uniforms = MUIFrameUniforms(viewportSize: pixelSize.simd, pointScale: scale)
         let frameUniforms = bufferPool.allocate(uniforms)
 
-        for segment in segments {
+        func encode(_ segment: Segment, on encoder: MTLRenderCommandEncoder) {
             if usesScissor {
                 encoder.setScissorRect(segment.scissor ?? fullScissor)
             }
@@ -373,7 +418,10 @@ public final class MUIRenderer: NSObject, MTKViewDelegate {
             // indicators/text. Hooks may change any encoder state.
             for hook in segment.hooks {
                 hook.encode(MUICustomDrawInfo(encoder: encoder, device: device,
-                                              viewportSize: viewport))
+                                              viewportSize: viewport,
+                                              pixelFormat: pixelFormat,
+                                              sampleCount: sampleCount,
+                                              contentScale: scale))
             }
 
             if !segment.indicators.isEmpty,
@@ -400,7 +448,84 @@ public final class MUIRenderer: NSObject, MTKViewDelegate {
             }
         }
 
-        encoder.endEncoding()
+        if let glass {
+            let pass = MTLRenderPassDescriptor()
+            pass.colorAttachments[0].texture = glass.targets.frame
+            pass.colorAttachments[0].loadAction = .clear
+            pass.colorAttachments[0].storeAction = .store
+            pass.colorAttachments[0].clearColor = descriptor.colorAttachments[0].clearColor
+            guard var encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else {
+                commandBuffer.commit()
+                return
+            }
+            encoder.label = "MetalUI.pass"
+            for step in steps {
+                switch step {
+                case .segment(let segment):
+                    encode(segment, on: encoder)
+                case .materials(let group):
+                    // Blur everything drawn so far, then continue on top of it
+                    encoder.endEncoding()
+                    blurBackdrop(glass.targets, sigma: group.blur * scale / Float(Self.blurDownsample),
+                                 commandBuffer: commandBuffer)
+                    pass.colorAttachments[0].loadAction = .load
+                    guard let next = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else {
+                        commandBuffer.commit()
+                        return
+                    }
+                    encoder = next
+                    encoder.label = "MetalUI.glass"
+                    guard let instances = bufferPool.allocate(group.instances), let frameUniforms,
+                          let samplerState else { continue }
+                    encoder.setScissorRect(group.scissor ?? fullScissor)
+                    encoder.setRenderPipelineState(glass.material)
+                    encoder.setVertexBuffer(instances.buffer, offset: instances.offset, index: 0)
+                    encoder.setVertexBuffer(frameUniforms.buffer, offset: frameUniforms.offset, index: 1)
+                    encoder.setFragmentBuffer(frameUniforms.buffer, offset: frameUniforms.offset, index: 1)
+                    encoder.setFragmentTexture(glass.targets.blurred, index: 0)
+                    encoder.setFragmentSamplerState(samplerState, index: 0)
+                    encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6,
+                                           instanceCount: group.instances.count)
+                }
+            }
+            encoder.endEncoding()
+
+            // The finished frame → the drawable
+            guard let output = commandBuffer.makeRenderCommandEncoder(descriptor: descriptor), let samplerState else {
+                commandBuffer.commit()
+                return
+            }
+            output.label = "MetalUI.composite"
+            output.setRenderPipelineState(glass.composite)
+            output.setFragmentTexture(glass.targets.frame, index: 0)
+            output.setFragmentSamplerState(samplerState, index: 0)
+            output.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
+            output.endEncoding()
+        } else {
+            guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: descriptor) else {
+                commandBuffer.commit()
+                return
+            }
+            encoder.label = "MetalUI.pass"
+            for step in steps {
+                switch step {
+                case .segment(let segment):
+                    encode(segment, on: encoder)
+                case .materials(let group):
+                    // No glass on this target: the tint as an opaque pane
+                    var fallback = Segment()
+                    fallback.scissor = group.scissor
+                    fallback.panels = group.instances.map {
+                        MUIPanelInstance(center: $0.center, halfSize: $0.halfSize,
+                                         fillColor: simd_float4($0.tint.x, $0.tint.y, $0.tint.z, max($0.tint.w, 0.85)),
+                                         borderColor: .zero, cornerRadius: $0.cornerRadius, borderWidth: 0)
+                    }
+                    encode(fallback, on: encoder)
+                }
+            }
+            encoder.endEncoding()
+        }
+
         if let drawable {
             commandBuffer.present(drawable)
         }
@@ -408,6 +533,80 @@ public final class MUIRenderer: NSObject, MTKViewDelegate {
         if waitUntilCompleted {
             commandBuffer.waitUntilCompleted()
         }
+    }
+
+    // MARK: - Glass
+
+    /// One run of glass panes over the same blurred backdrop.
+    private struct MaterialGroup {
+        var scissor: MTLScissorRect?
+        /// Largest blur (sigma, layout units) in the group
+        var blur: Float
+        var instances: [MUIMaterialInstance]
+    }
+
+    private enum Step {
+        case segment(Segment)
+        case materials(MaterialGroup)
+    }
+
+    /// The offscreen frame (glass frames render here, then copy out) and
+    /// the quarter-size backdrop + its blur.
+    private struct OffscreenTargets {
+        let frame: MTLTexture
+        let small: MTLTexture
+        let blurred: MTLTexture
+    }
+
+    /// The backdrop is blurred at 1/4 resolution: a heavy blur loses
+    /// nothing, and it's 16× fewer pixels.
+    private static let blurDownsample = 4
+
+    private static func sameScissor(_ a: MTLScissorRect?, _ b: MTLScissorRect?) -> Bool {
+        switch (a, b) {
+        case (nil, nil): return true
+        case let (a?, b?): return a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height
+        default: return false
+        }
+    }
+
+    private func offscreenTargets(pixelSize: MUISize, pixelFormat: MTLPixelFormat) -> OffscreenTargets? {
+        let width = Int(pixelSize.width), height = Int(pixelSize.height)
+        if let targets = offscreen, targets.frame.width == width, targets.frame.height == height,
+           targets.frame.pixelFormat == pixelFormat {
+            return targets
+        }
+        func texture(_ w: Int, _ h: Int, _ usage: MTLTextureUsage) -> MTLTexture? {
+            let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: pixelFormat, width: max(w, 1),
+                                                                height: max(h, 1), mipmapped: false)
+            desc.usage = usage
+            desc.storageMode = .private
+            return device.makeTexture(descriptor: desc)
+        }
+        let small = (width / Self.blurDownsample, height / Self.blurDownsample)
+        guard let frame = texture(width, height, [.renderTarget, .shaderRead]),
+              let reduced = texture(small.0, small.1, [.shaderRead, .shaderWrite]),
+              let blurred = texture(small.0, small.1, [.shaderRead, .shaderWrite]) else { return nil }
+        frame.label = "MetalUI.offscreen"
+        let targets = OffscreenTargets(frame: frame, small: reduced, blurred: blurred)
+        offscreen = targets
+        return targets
+    }
+
+    /// Frame → quarter size → Gaussian blur (`sigma` in quarter-size pixels).
+    private func blurBackdrop(_ targets: OffscreenTargets, sigma: Float, commandBuffer: MTLCommandBuffer) {
+        let scaler = downscaler ?? MPSImageBilinearScale(device: device)
+        downscaler = scaler
+        scaler.encode(commandBuffer: commandBuffer, sourceTexture: targets.frame, destinationTexture: targets.small)
+        // Kernels cached by half-pixel sigma steps
+        let key = Int((min(max(sigma, 0.5), 40) * 2).rounded())
+        let kernel = blurKernels[key] ?? {
+            let blur = MPSImageGaussianBlur(device: device, sigma: Float(key) / 2)
+            blur.edgeMode = .clamp
+            return blur
+        }()
+        blurKernels[key] = kernel
+        kernel.encode(commandBuffer: commandBuffer, sourceTexture: targets.small, destinationTexture: targets.blurred)
     }
 
     // MARK: - Helpers
@@ -436,6 +635,14 @@ public final class MUIRenderer: NSObject, MTKViewDelegate {
             } else {
                 let width = rect.height * imageAspect
                 rect = MUIRect(x: rect.midX - width * 0.5, y: rect.minY, width: width, height: rect.height)
+            }
+        case .fitBottomLeading:
+            if imageAspect > rectAspect {
+                let height = rect.width / imageAspect
+                rect = MUIRect(x: rect.minX, y: rect.maxY - height, width: rect.width, height: height)
+            } else {
+                let width = rect.height * imageAspect
+                rect = MUIRect(x: rect.minX, y: rect.minY, width: width, height: rect.height)
             }
         case .fill:
             if imageAspect > rectAspect {
@@ -525,7 +732,7 @@ extension MUIRenderer {
         guard let context = CGContext(
             data: &bytes, width: width, height: height,
             bitsPerComponent: 8, bytesPerRow: bytesPerRow,
-            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: bitmapInfo.rawValue
+            space: MUIColorSpace.output ?? CGColorSpaceCreateDeviceRGB(), bitmapInfo: bitmapInfo.rawValue
         ) else { return nil }
         return context.makeImage()
     }

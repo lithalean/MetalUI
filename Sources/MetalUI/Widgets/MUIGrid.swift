@@ -43,6 +43,11 @@ public struct MUIGrid: MUIWidget {
     /// Content padding inside `frame`; scroll-to-focus keeps the focused
     /// row inside it (leave room for focus lift).
     public var insets: MUIEdgeInsets
+    /// Space kept above / below the focused row when scrolling it into
+    /// view. nil = `insets` (the original behavior). Set it when `insets.top`
+    /// holds other content (a shelf scrolled with the grid), which would
+    /// otherwise push a focused row far down the viewport.
+    public var revealPadding: MUIEdgeInsets?
     /// false = cells don't register focus (e.g. under a modal overlay).
     public var isInteractive: Bool
     /// Drain the focus engine's pointer `.scroll` deltas.
@@ -54,6 +59,7 @@ public struct MUIGrid: MUIWidget {
 
     public init(id: MUIID, frame: MUIRect, itemIDs: [MUIID], columns: Int,
                 cellSize: MUISize, spacing: MUISize, insets: MUIEdgeInsets = .zero,
+                revealPadding: MUIEdgeInsets? = nil,
                 isInteractive: Bool = true, acceptsScroll: Bool = true, clips: Bool = true,
                 focusCurve: MUIAnimationCurve = .spring(response: 0.25, damping: 0.85),
                 scrollCurve: MUIAnimationCurve = .spring(response: 0.4, damping: 1),
@@ -65,6 +71,7 @@ public struct MUIGrid: MUIWidget {
         self.cellSize = cellSize
         self.spacing = spacing
         self.insets = insets
+        self.revealPadding = revealPadding
         self.isInteractive = isInteractive
         self.acceptsScroll = acceptsScroll
         self.clips = clips
@@ -114,10 +121,11 @@ public struct MUIGrid: MUIWidget {
             let row = focusedIndex / columns
             let top = insets.top + Float(row) * rowStride
             let bottom = top + cellSize.height
-            if top - insets.top < target {
-                target = top - insets.top
-            } else if bottom + insets.bottom > target + frame.height {
-                target = bottom + insets.bottom - frame.height
+            let pad = revealPadding ?? insets
+            if top - pad.top < target {
+                target = top - pad.top
+            } else if bottom + pad.bottom > target + frame.height {
+                target = bottom + pad.bottom - frame.height
             }
         }
         _ = store.animate(id, "focusIndex", to: Float(focusedIndex ?? -1), curve: .instant)

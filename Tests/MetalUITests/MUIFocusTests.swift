@@ -26,6 +26,27 @@ struct MUIFocusTests {
         return focus
     }
 
+    @Test func clippedRegionKeptForNavigationButNotHitTesting() {
+        // A shelf card scrolled above the clip: ↑ from the row below still
+        // reaches it, but a tap where it would be doesn't
+        let focus = MUIFocusEngine()
+        focus.beginFrame()
+        focus.pushClip(MUIRect(x: 0, y: 100, width: 400, height: 300))
+        focus.register(id: "shelf", frame: MUIRect(x: 0, y: 0, width: 80, height: 40), keepsWhenClipped: true)
+        focus.register(id: "gone", frame: MUIRect(x: 200, y: 0, width: 80, height: 40))
+        focus.register(id: "row", frame: MUIRect(x: 0, y: 150, width: 80, height: 40))
+        focus.popClip()
+        focus.endFrame()
+
+        #expect(focus.frame(of: "gone") == nil)
+        focus.focus("row")
+        focus.send(.move(.up))
+        #expect(focus.focusedID == "shelf")
+
+        focus.send(.pointerDown(MUIPoint(x: 20, y: 20)))
+        #expect(focus.pressedID == nil)
+    }
+
     @Test func autoFocusesFirstOnCommit() {
         let focus = makeGrid()
         #expect(focus.focusedID == "a")

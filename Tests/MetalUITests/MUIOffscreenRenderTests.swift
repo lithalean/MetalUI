@@ -123,4 +123,44 @@ struct MUIOffscreenRenderTests {
         #expect(p.g > p.r && p.g > p.b, "expected green-dominant confirmed tint, got \(p)")
         #expect(p.a == 255)
     }
+
+    /// Emits one glass pane (MUIMaterialCmd) at its place in the list.
+    private struct Glass: MUIWidget {
+        let id: MUIID
+        let command: MUIMaterialCmd
+        func emit(into list: inout MUIDrawList, context: MUIContext) { list.addMaterial(command) }
+    }
+
+    @Test("glass blurs what's under it and draws later content on top")
+    func glassPixels() throws {
+        let width = 400, height = 200
+        let red = MUIColor(r: 1, g: 0, b: 0)
+        let blue = MUIColor(r: 0, g: 0, b: 1)
+        let pane = MUIRect(x: 100, y: 50, width: 200, height: 100)
+        let scene = MUIScene {
+            MUIPanel(id: "left", frame: MUIRect(x: 0, y: 0, width: 200, height: 200),
+                     style: .custom(color: red, borderWidth: 0, borderColor: .clear), cornerRadius: 0)
+            MUIPanel(id: "right", frame: MUIRect(x: 200, y: 0, width: 200, height: 200),
+                     style: .custom(color: blue, borderWidth: 0, borderColor: .clear), cornerRadius: 0)
+            Glass(id: "glass", command: MUIMaterialCmd(rect: pane, cornerRadius: 20, blur: 12,
+                                                        tint: MUIColor(r: 1, g: 1, b: 1, a: 0), saturation: 1,
+                                                        rim: 0, refraction: 0))
+            MUIPanel(id: "above", frame: MUIRect(x: 190, y: 90, width: 20, height: 20),
+                     style: .custom(color: .white, borderWidth: 0, borderColor: .clear), cornerRadius: 0)
+        }
+        guard let (pixels, _) = try renderScene(scene, width: width, height: height) else { return }
+        func pixel(_ x: Int, _ y: Int) -> BGRA { pixels[y * width + x] }
+
+        // Outside the pane: the sharp backdrop, untouched
+        #expect(pixel(20, 20) == BGRA(b: 0, g: 0, r: 255, a: 255))
+        #expect(pixel(380, 20) == BGRA(b: 255, g: 0, r: 0, a: 255))
+        // Inside, near the red/blue edge: the blur mixes both
+        let seam = pixel(197, 130)
+        #expect(seam.r > 50 && seam.b > 50, "blurred seam r=\(seam.r) b=\(seam.b)")
+        // Inside, far from the edge: mostly red still
+        let inside = pixel(120, 100)
+        #expect(inside.r > 150 && inside.b < 110, "pane interior r=\(inside.r) b=\(inside.b)")
+        // Emitted after the glass: drawn on top of it, sharp
+        #expect(pixel(200, 100) == BGRA(b: 255, g: 255, r: 255, a: 255))
+    }
 }

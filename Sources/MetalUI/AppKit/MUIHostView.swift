@@ -52,6 +52,7 @@ open class MUIHostView: MTKView {
 
         delegate = renderer
         colorPixelFormat = .bgra8Unorm
+        applyMUIOutputColorSpace()
         isPaused = true
         enableSetNeedsDisplay = true
         autoResizeDrawable = true
@@ -195,6 +196,8 @@ open class MUIHostView: MTKView {
     // MARK: - Keyboard
 
     open override func keyDown(with event: NSEvent) {
+        // An editing text field takes the keyboard first.
+        if handleTextKey(event) { return }
         let input: MUIInputEvent?
         switch event.specialKey {
         case .upArrow?: input = .move(.up)

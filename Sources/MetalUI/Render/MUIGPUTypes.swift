@@ -47,6 +47,17 @@ nonisolated struct MUIIndicatorInstance {
     var _pad1: simd_float2 = .zero
 }
 
+/// Mirror of MUIMaterialInstance (48 bytes, 16-aligned).
+nonisolated struct MUIMaterialInstance {
+    var center: simd_float2         // layout units, top-left origin
+    var halfSize: simd_float2
+    var tint: simd_float4
+    var cornerRadius: Float
+    var saturation: Float
+    var rim: Float
+    var refraction: Float
+}
+
 /// Mirror of MUIImageInstance (64 bytes, 16-aligned).
 nonisolated struct MUIImageInstance {
     var origin: simd_float2         // quad top-left, layout units

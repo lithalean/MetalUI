@@ -17,6 +17,10 @@ final class MUIPipelineCache {
         case text
         case indicator
         case image
+        /// Glass panes (blending on; they're opaque inside, AA at the edge)
+        case material
+        /// Offscreen frame → drawable copy (blending off)
+        case composite
     }
 
     private let device: MTLDevice
@@ -53,6 +57,12 @@ final class MUIPipelineCache {
         case .image:
             vertexName = "mui_image_vertex"
             fragmentName = "mui_image_fragment"
+        case .material:
+            vertexName = "mui_material_vertex"
+            fragmentName = "mui_material_fragment"
+        case .composite:
+            vertexName = "mui_composite_vertex"
+            fragmentName = "mui_composite_fragment"
         }
 
         guard let vertexFunc = library.makeFunction(name: vertexName),
@@ -66,7 +76,7 @@ final class MUIPipelineCache {
         desc.fragmentFunction = fragmentFunc
         desc.rasterSampleCount = sampleCount
         desc.colorAttachments[0].pixelFormat = pixelFormat
-        desc.colorAttachments[0].isBlendingEnabled = true
+        desc.colorAttachments[0].isBlendingEnabled = kind != .composite
         desc.colorAttachments[0].sourceRGBBlendFactor = .sourceAlpha
         desc.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
         desc.colorAttachments[0].sourceAlphaBlendFactor = .sourceAlpha

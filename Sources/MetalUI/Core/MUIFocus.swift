@@ -22,10 +22,15 @@ public final class MUIFocusEngine: MUIInputHost {
     /// B / back.
     public var onCancel: (() -> Void)?
     /// Events the focus engine doesn't own: secondary/tertiary,
-    /// categoryNext/Previous, scroll. The host routes these to its state.
+    /// categoryNext/Previous, scroll, and moves / confirm while nothing is
+    /// focusable.
+    /// The host routes these to its state.
     public var onUnhandled: ((MUIInputEvent) -> Void)?
     /// Focus moved (gamepad nav or pointer hover) — for tick sounds etc.
     public var onFocusChange: ((MUIID?) -> Void)?
+    /// A text field started (id) or stopped (nil) editing — hosts show or
+    /// hide a software keyboard.
+    public var onEditingChange: ((MUIID?) -> Void)?
 
     // MARK: - State
 
@@ -44,8 +49,27 @@ public final class MUIFocusEngine: MUIInputHost {
     private var actions: [MUIID: () -> Void] = [:]
     private var pendingActions: [MUIID: () -> Void] = [:]
     private var clipStack: [MUIRect] = []
+    /// Registered while fully clipped (`keepsWhenClipped`): reachable by
+    /// directional navigation, never by the pointer.
+    private var hidden: Set<MUIID> = []
+    private var pendingHidden: Set<MUIID> = []
     /// `.scroll` deltas accumulated since the last `consumeScroll()`.
     private var pendingScroll: Float = 0
+    /// Text fields on screen and their edit handlers.
+    private var textHandlers: [MUIID: (MUITextEditCommand) -> Void] = [:]
+    private var pendingTextHandlers: [MUIID: (MUITextEditCommand) -> Void] = [:]
+    private var selectionProviders: [MUIID: () -> String] = [:]
+    private var pendingSelectionProviders: [MUIID: () -> String] = [:]
+
+    /// The text field receiving keyboard input, if any. Editing starts when
+    /// a text field is activated and ends on submit/cancel, when focus or a
+    /// click goes elsewhere, or when the field leaves the screen.
+    public private(set) var editingID: MUIID?
+
+    /// Hosts route key presses to `sendText` instead of navigation while true.
+    public var wantsTextInput: Bool {
+        editingID.map { textHandlers[$0] != nil } ?? false
+    }
 
     public init() {}
 
@@ -61,6 +85,9 @@ public final class MUIFocusEngine: MUIInputHost {
     public func beginFrame() {
         pending.removeAll(keepingCapacity: true)
         pendingActions.removeAll(keepingCapacity: true)
+        pendingHidden.removeAll(keepingCapacity: true)
+        pendingTextHandlers.removeAll(keepingCapacity: true)
+        pendingSelectionProviders.removeAll(keepingCapacity: true)
         clipStack.removeAll()
     }
 
@@ -69,12 +96,26 @@ public final class MUIFocusEngine: MUIInputHost {
     /// (`pushClip`) the frame is cut to the visible part; fully clipped
     /// regions are not registered, so scrolled-away rows can't be hit.
     public func register(id: MUIID, frame: MUIRect) {
+        register(id: id, frame: frame, keepsWhenClipped: false)
+    }
+
+    /// Like `register(id:frame:)`, but with `keepsWhenClipped` a region
+    /// that is fully clipped (scrolled out of view) still takes part in
+    /// directional navigation at its real frame, so a d-pad move can reach
+    /// it and the host can scroll it back into view. It is never
+    /// hit-tested by the pointer while clipped.
+    public func register(id: MUIID, frame: MUIRect, keepsWhenClipped: Bool) {
         var visible = frame
         if let clip = clipStack.last {
             let minX = max(frame.minX, clip.minX), maxX = min(frame.maxX, clip.maxX)
             let minY = max(frame.minY, clip.minY), maxY = min(frame.maxY, clip.maxY)
-            guard maxX > minX, maxY > minY else { return }
-            visible = MUIRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+            if maxX > minX, maxY > minY {
+                visible = MUIRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+            } else if keepsWhenClipped {
+                pendingHidden.insert(id)
+            } else {
+                return
+            }
         }
         pending.append((id, visible))
     }
@@ -84,6 +125,45 @@ public final class MUIFocusEngine: MUIInputHost {
     public func register(id: MUIID, frame: MUIRect, onActivate action: @escaping () -> Void) {
         register(id: id, frame: frame)
         pendingActions[id] = action
+    }
+
+    /// Registers a text field. Activating it (confirm, tap, click) starts
+    /// editing; while editing, `sendText` delivers commands to `handler`.
+    /// `selectedText` lets hosts implement Copy / Cut.
+    public func register(id: MUIID, frame: MUIRect,
+                         textInput handler: @escaping (MUITextEditCommand) -> Void,
+                         selectedText: (() -> String)? = nil) {
+        register(id: id, frame: frame)
+        pendingTextHandlers[id] = handler
+        if let selectedText { pendingSelectionProviders[id] = selectedText }
+    }
+
+    /// The edited field's selected text (for Copy / Cut), if any.
+    public var editingSelectedText: String? {
+        editingID.flatMap { selectionProviders[$0]?() }
+    }
+
+    /// Starts editing a registered text field (also focuses it).
+    public func beginEditing(_ id: MUIID) {
+        setFocus(id)
+        guard editingID != id else { return }
+        editingID = id
+        onEditingChange?(id)
+    }
+
+    public func endEditing() {
+        guard editingID != nil else { return }
+        editingID = nil
+        onEditingChange?(nil)
+    }
+
+    /// Delivers a text command to the field being edited. Returns false
+    /// (and does nothing) when no field is editing.
+    @discardableResult
+    public func sendText(_ command: MUITextEditCommand) -> Bool {
+        guard let editingID, let handler = textHandlers[editingID] else { return false }
+        handler(command)
+        return true
     }
 
     /// Clips subsequent registrations to `rect` (intersected with any outer
@@ -106,6 +186,10 @@ public final class MUIFocusEngine: MUIInputHost {
     public func endFrame() {
         focusables = pending
         actions = pendingActions
+        hidden = pendingHidden
+        textHandlers = pendingTextHandlers
+        selectionProviders = pendingSelectionProviders
+        if let editingID, textHandlers[editingID] == nil { endEditing() }
         if let hoveredID, frame(of: hoveredID) == nil { self.hoveredID = nil }
         // Keep focus valid: if the focused widget disappeared (or nothing
         // was focused yet), fall to the first focusable so gamepad nav
@@ -161,7 +245,13 @@ public final class MUIFocusEngine: MUIInputHost {
             move(direction)
 
         case .confirm:
-            if let focusedID { activate(focusedID) }
+            if let focusedID {
+                activate(focusedID)
+            } else if focusables.isEmpty {
+                // Nothing focusable: the host owns select (e.g. a cursor
+                // clicking full-screen content).
+                onUnhandled?(event)
+            }
 
         case .cancel:
             onCancel?()
@@ -177,6 +267,8 @@ public final class MUIFocusEngine: MUIInputHost {
             focusVisible = false
             pressedID = hitTest(point)
             hoveredID = pressedID
+            // A click anywhere but the edited field ends editing.
+            if let editingID, pressedID != editingID { endEditing() }
             if let pressedID { setFocus(pressedID) }
 
         case .pointerUp(let point):
@@ -199,6 +291,12 @@ public final class MUIFocusEngine: MUIInputHost {
     // MARK: - Spatial navigation
 
     private func move(_ direction: MUIDirection) {
+        // Nothing focusable on screen: the host owns directional input
+        // (e.g. scrolling full-screen content with a remote).
+        guard !focusables.isEmpty else {
+            onUnhandled?(.move(direction))
+            return
+        }
         guard let focusedID, let from = frame(of: focusedID) else {
             setFocus(focusables.first?.id)
             return
@@ -239,18 +337,22 @@ public final class MUIFocusEngine: MUIInputHost {
     }
 
     private func activate(_ id: MUIID) {
+        if textHandlers[id] != nil { beginEditing(id) }
         actions[id]?()
         onActivate?(id)
     }
 
     private func hitTest(_ point: MUIPoint) -> MUIID? {
-        // Last registered wins — later registrations draw on top
-        focusables.last(where: { $0.frame.contains(point) })?.id
+        // Last registered wins — later registrations draw on top. Regions
+        // kept while clipped away aren't on screen, so they can't be hit.
+        focusables.last(where: { !hidden.contains($0.id) && $0.frame.contains(point) })?.id
     }
 
     private func setFocus(_ id: MUIID?) {
         guard focusedID != id else { return }
         focusedID = id
+        // Focus leaving the edited field ends editing.
+        if let editingID, editingID != id { endEditing() }
         onFocusChange?(id)
     }
 }

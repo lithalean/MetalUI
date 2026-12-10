@@ -625,10 +625,31 @@ All additions are additive (MediaTool is unaffected).
 |------|----------|
 | UIKit host | `MUIHostView` (`UIKit/MUIHostView+UIKit.swift`, iOS + tvOS): the same on-demand `MTKView` contract as the AppKit host, laid out in points at `traitCollection.displayScale`. `layoutSafeAreaInsets` exposes the safe area in layout space |
 | Touch (iOS) | Tap → `pointerDown`/`pointerUp`; a drag past `dragThreshold` cancels the press and scrolls (scroll view under the finger, else `.scroll` for `MUIGrid`) with flick momentum; pointer hover → `pointerMoved`; hardware keys → move / confirm / cancel. `onTouchDown` lets the host consume a touch (tap outside a modal) |
-| Remote (tvOS) | Swipes and d-pad clicks → `.move`, Select → `.confirm`, Play/Pause → `.secondary`, Menu → `.cancel` only while `capturesMenuPress()` is true (otherwise the system takes the app Home). The view is focusable so presses reach it |
+| Remote (tvOS) | Touch-surface pan → `.move`: one step per `swipeStep` (340 pt) of travel, axis-locked per gesture, so long swipes glide; a short flick (> 60 pt or > 700 pt/s) moves once. D-pad clicks → `.move`, Select → `.confirm`, Play/Pause → `.secondary`, Menu → `.cancel` only while `capturesMenuPress()` is true (otherwise the system takes the app Home). The view is focusable so presses reach it |
+| Clipped focusables | `register(id:frame:keepsWhenClipped: true)`: a region fully outside the current focus clip still takes part in directional navigation at its real frame (so ↑ can reach a scrolled-away shelf), but is never pointer-hit-tested |
+| Grid reveal | `MUIGrid(revealPadding:)`: space kept around the focused row when scrolling to it, independent of `insets` (for grids whose top inset holds other content). nil keeps the original behavior |
 | Focus | `MUIFocusEngine.focus(_:)` (programmatic focus, e.g. into a modal and back) and `cancelPress()` (a touch that became a drag). Spatial navigation prefers candidates inside the 45° cone of the direction (restored after the MediaTool merge dropped it), so → from a tab reaches the next tab rather than a closer item in the row below |
 | AppKit host | `onPointerDown` (consume a click, same role as `onTouchDown`); a scroll wheel over no scroll view falls back to `.scroll`, so `MUIGrid` scrolls with the wheel |
 
 ---
 
 End of document.
+
+---
+
+## Glass material (`MUIMaterialCmd`), added November 30, 2026
+
+An additive primitive (first used by MediaPlayer): `list.addMaterial(MUIMaterialCmd(rect:cornerRadius:blur:tint:saturation:rim:refraction:))`.
+
+- **Placement:** it draws a pane of glass over everything emitted before it, and acts as a layer break: what's emitted after it draws on top.
+- **Render path:** a frame containing glass renders into an offscreen texture. At each glass group the renderer:
+  1. ends the pass,
+  2. downscales the frame so far to ¼ size (`MPSImageBilinearScale`) and blurs it (`MPSImageGaussianBlur`, kernels cached by sigma),
+  3. draws the panes (`Shaders/MUIMaterial.metal`: saturation, tint, edge lens bend, specular rim),
+  4. continues the pass on top.
+  At the end, the frame is copied to the drawable (`mui_composite_*`).
+- **Sharing a blur:** consecutive panes with nothing emitted between them share one blur.
+- **Unchanged frames:** frames without glass take the original single-pass path, byte for byte.
+- **Fallback:** MSAA targets, or devices without MPS support, draw each pane as its tint made opaque.
+- **Tests:** `MUIGPUTypeTests.materialInstanceLayout`, `MUIOffscreenRenderTests.glassPixels`.
+

@@ -135,9 +135,11 @@ struct MUIDesktopRenderTests {
         var pixels = [BGRA](repeating: BGRA(b: 0, g: 0, r: 0, a: 0), count: width * height)
         let bitmapInfo = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
         pixels.withUnsafeMutableBytes { buffer in
+            // Read back in the image's own space so no color conversion happens.
             let context = CGContext(data: buffer.baseAddress, width: width, height: height,
                                     bitsPerComponent: 8, bytesPerRow: width * 4,
-                                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: bitmapInfo)
+                                    space: image.colorSpace ?? CGColorSpaceCreateDeviceRGB(),
+                                    bitmapInfo: bitmapInfo)
             context?.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
         }
         return pixels
@@ -145,7 +147,7 @@ struct MUIDesktopRenderTests {
 
     private func solid(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, size: Int = 8) -> CGImage? {
         let context = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 0,
-                                space: CGColorSpaceCreateDeviceRGB(),
+                                space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
                                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
         context?.setFillColor(red: r, green: g, blue: b, alpha: 1)
         context?.fill(CGRect(x: 0, y: 0, width: size, height: size))

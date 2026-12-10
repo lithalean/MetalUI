@@ -96,12 +96,48 @@ public struct MUICustomCmd {
     }
 }
 
+/// A pane of glass: everything drawn before it (in emission order), blurred,
+/// saturated and tinted inside a rounded rect, with a specular rim and a
+/// slight lens bend at the edges. Draws at its place in the list (like a
+/// layer break), so what's emitted after it draws on top. A frame with
+/// glass renders through an offscreen target; frames without it are
+/// unchanged. For an opaque look, draw a panel instead.
+nonisolated public struct MUIMaterialCmd: Sendable {
+    public var rect: MUIRect
+    public var cornerRadius: Float
+    /// Backdrop blur (Gaussian sigma), layout units.
+    public var blur: Float
+    /// Color laid over the blurred backdrop; alpha is its strength.
+    public var tint: MUIColor
+    /// Backdrop saturation: 1 = unchanged, > 1 = more vivid.
+    public var saturation: Float
+    /// Specular rim strength (0 = none): bright along the top edge.
+    public var rim: Float
+    /// How far the backdrop bends inward at the edges, layout units.
+    public var refraction: Float
+
+    public init(rect: MUIRect, cornerRadius: Float, blur: Float = 24,
+                tint: MUIColor = MUIColor(r: 1, g: 1, b: 1, a: 0.08), saturation: Float = 1.6,
+                rim: Float = 0.5, refraction: Float = 6) {
+        self.rect = rect
+        self.cornerRadius = cornerRadius
+        self.blur = blur
+        self.tint = tint
+        self.saturation = saturation
+        self.rim = rim
+        self.refraction = refraction
+    }
+}
+
 /// How an image fills its rect once its pixel size is known.
 nonisolated public enum MUIContentMode: Hashable, Sendable {
     /// Cover the rect, cropping the overflow (posters, backdrops).
     case fill
     /// Fit inside the rect, preserving aspect (icons, logos).
     case fit
+    /// Fit inside the rect, preserving aspect, pinned to the bottom-left
+    /// corner instead of centered (title logos beside left-aligned text).
+    case fitBottomLeading
     /// Ignore aspect and fill the rect exactly.
     case stretch
 }
@@ -146,6 +182,9 @@ public enum MUIPrimitive {
     /// the renderer batches by kind: panels → images → custom → indicators
     /// → text.) Clip changes imply a layer break.
     case layer
+    /// Glass over everything drawn so far (see MUIMaterialCmd). Implies a
+    /// layer break.
+    case material(MUIMaterialCmd)
 }
 
 // MARK: - Draw List
@@ -177,6 +216,12 @@ public struct MUIDrawList {
     public mutating func addImage(_ cmd: MUIImageCmd) {
         guard cmd.rect.width > 0, cmd.rect.height > 0 else { return }
         commands.append(.image(cmd))
+    }
+
+    /// A pane of glass over everything emitted so far (see MUIMaterialCmd).
+    public mutating func addMaterial(_ cmd: MUIMaterialCmd) {
+        guard cmd.rect.width > 0, cmd.rect.height > 0 else { return }
+        commands.append(.material(cmd))
     }
 
     /// Starts a new z-layer (see `MUIPrimitive.layer`).

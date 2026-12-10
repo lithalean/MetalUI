@@ -61,4 +61,13 @@ struct MUIGPUTypeTests {
         #expect(MemoryLayout<MUIImageInstance>.offset(of: \.isTemplate) == 52)
         #expect(MemoryLayout<MUIImageInstance>.offset(of: \.opacity) == 56)
     }
+
+    @Test func materialInstanceLayout() {
+        // Must match MUIMaterialInstance in MUICommon.h (48 bytes, 16-aligned)
+        #expect(MemoryLayout<MUIMaterialInstance>.stride == 48)
+        #expect(MemoryLayout<MUIMaterialInstance>.alignment == 16)
+        #expect(MemoryLayout<MUIMaterialInstance>.offset(of: \.tint) == 16)
+        #expect(MemoryLayout<MUIMaterialInstance>.offset(of: \.cornerRadius) == 32)
+        #expect(MemoryLayout<MUIMaterialInstance>.offset(of: \.refraction) == 44)
+    }
 }
