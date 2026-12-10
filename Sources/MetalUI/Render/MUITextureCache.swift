@@ -20,16 +20,26 @@ final class MUITextureCache {
         /// Texture size in pixels (for content-mode math).
         let size: MUISize
         var lastUsedFrame: Int
+
+        var byteCount: Int { Int(size.width) * Int(size.height) * 4 }
     }
 
     /// Called on the main actor when a background load finishes.
     var onLoad: (() -> Void)?
+    /// Upper bound on texture memory kept for images not drawn this frame.
+    /// Full-screen backdrops are several MB each, so a count limit alone
+    /// isn't enough on memory-constrained devices (Apple TV).
+    var byteBudget: Int = 256 * 1024 * 1024
 
     private let device: MTLDevice
     private let capacity: Int
     private var entries: [String: Entry] = [:]
+    private var totalBytes = 0
     private var loading: Set<String> = []
-    private var failed: Set<String> = []
+    /// Failed loads and when they failed; retried after `retryInterval`
+    /// (a remote image can fail while its server is briefly unreachable).
+    private var failed: [String: Date] = [:]
+    private static let retryInterval: TimeInterval = 30
     private var frame = 0
 
     init(device: MTLDevice, capacity: Int = 400) {
@@ -39,11 +49,15 @@ final class MUITextureCache {
 
     func beginFrame() {
         frame += 1
-        guard entries.count > capacity else { return }
-        // Drop the least recently drawn beyond capacity (never this frame's).
-        let stale = entries.sorted { $0.value.lastUsedFrame < $1.value.lastUsedFrame }
-            .prefix(entries.count - capacity)
-        for (key, _) in stale { entries[key] = nil }
+        guard entries.count > capacity || totalBytes > byteBudget else { return }
+        // Drop the least recently drawn until under both limits (never an
+        // image drawn last frame — it's probably still on screen).
+        for (key, entry) in entries.sorted(by: { $0.value.lastUsedFrame < $1.value.lastUsedFrame }) {
+            guard entries.count > capacity || totalBytes > byteBudget,
+                  entry.lastUsedFrame < frame - 1 else { break }
+            entries[key] = nil
+            totalBytes -= entry.byteCount
+        }
     }
 
     /// The texture for `source`, or nil while it's loading (or failed).
@@ -54,7 +68,11 @@ final class MUITextureCache {
             entries[key] = entry
             return entry
         }
-        guard !loading.contains(key), !failed.contains(key) else { return nil }
+        guard !loading.contains(key) else { return nil }
+        if let failedAt = failed[key] {
+            guard Date().timeIntervalSince(failedAt) > Self.retryInterval else { return nil }
+            failed[key] = nil
+        }
 
         if source.isPreloaded {
             return store(key, Self.makeTexture(device: device, image: source.load()))
@@ -76,17 +94,20 @@ final class MUITextureCache {
 
     func removeAll() {
         entries.removeAll()
+        totalBytes = 0
         failed.removeAll()
     }
 
     @discardableResult
     private func store(_ key: String, _ made: (MTLTexture, MUISize)?) -> Entry? {
         guard let (texture, size) = made else {
-            failed.insert(key)
+            failed[key] = Date()
             return nil
         }
         let entry = Entry(texture: texture, size: size, lastUsedFrame: frame)
+        if let old = entries[key] { totalBytes -= old.byteCount }
         entries[key] = entry
+        totalBytes += entry.byteCount
         return entry
     }
 

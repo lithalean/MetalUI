@@ -54,6 +54,12 @@ public final class MUIRenderer: NSObject, MTKViewDelegate {
     /// Pixels per layout unit. 1 (default) = lay out in drawable pixels;
     /// a desktop host sets the window's backing scale to lay out in points.
     public var contentScale: Float = 1
+    /// Texture memory (bytes) kept for images that aren't on screen; least
+    /// recently drawn images are dropped beyond it. Default 256 MB.
+    public var imageMemoryBudget: Int {
+        get { textures.byteBudget }
+        set { textures.byteBudget = newValue }
+    }
     /// Called (on the main actor, outside the draw) when another frame is
     /// needed: an animation is still moving, an image finished loading, or a
     /// widget asked for one. Hosts that draw on demand redraw from here;
