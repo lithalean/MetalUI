@@ -59,6 +59,12 @@ nonisolated public struct MUIFont: Hashable, Sendable {
         MUIFont(source: .systemWeighted(weight, monospacedDigits: monospacedDigits), pointSize: pointSize)
     }
 
+    /// Regular weight with optional tabular (monospaced) digits, for
+    /// numbers that update in place without jittering.
+    public static func system(pointSize: Float, monospacedDigits: Bool) -> MUIFont {
+        system(pointSize: pointSize, weight: .regular, monospacedDigits: monospacedDigits)
+    }
+
     private init(source: Source, pointSize: Float) {
         self.source = source
         self.pointSize = pointSize

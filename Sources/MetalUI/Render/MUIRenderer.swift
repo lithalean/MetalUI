@@ -92,6 +92,18 @@ public final class MUIRenderer: NSObject, MTKViewDelegate {
 
     private let inFlight = DispatchSemaphore(value: MUIBufferPool.maxFramesInFlight)
     private var frameIndex = 0
+    /// Change detection for `renderImageIfChanged`: the last offscreen
+    /// frame's commands and pixel size, and whether `render` skipped.
+    private var lastOffscreenFrame: (list: MUIDrawList, size: MUISize)?
+    private var skipsUnchangedFrame = false
+    private var skippedFrame = false
+    /// The last offscreen render target, reused while the size holds (menu
+    /// bar items render the same size every second).
+    private var offscreenTexture: MTLTexture?
+    /// Set when `render` completed a full pass (so the target was cleared
+    /// and drawn). Early exits (an empty scene, a GPU failure) leave it
+    /// false, and a reused target would still hold the previous frame.
+    private var completedPass = false
     private var warnedMissingLibrary = false
 
     // MARK: - Init
@@ -224,6 +236,13 @@ public final class MUIRenderer: NSObject, MTKViewDelegate {
         scroll.endFrame()
         assert(list.clipDepth == 0, "MUIDrawList clip push/pop unbalanced")
         scheduleRedrawIfNeeded()
+        if skipsUnchangedFrame {
+            if let last = lastOffscreenFrame, last.size == pixelSize, last.list.drawsSame(as: list) {
+                skippedFrame = true
+                return
+            }
+            lastOffscreenFrame = (list, pixelSize)
+        }
         guard !list.isEmpty else { return }
 
         // 2. Split into steps: segments (batched by primitive kind) and glass
@@ -535,6 +554,7 @@ public final class MUIRenderer: NSObject, MTKViewDelegate {
         if let drawable {
             commandBuffer.present(drawable)
         }
+        completedPass = true
         commandBuffer.commit()
         if waitUntilCompleted {
             commandBuffer.waitUntilCompleted()
@@ -706,14 +726,52 @@ extension MUIRenderer {
     /// presented CAMetalLayer drawables) and the Phase 2 pixel-parity
     /// diffing harness use this; the game path is draw(in:).
     public func renderImage(size: MUISize) -> CGImage? {
+        lastOffscreenFrame = nil
+        return offscreenImage(size: size)
+    }
+
+    /// The result of `renderImageIfChanged`.
+    public enum OffscreenFrame {
+        /// The scene drew something new.
+        case image(CGImage)
+        /// The scene drew exactly what the previous call drew (same commands,
+        /// same size): the GPU wasn't used and the last image still stands.
+        case unchanged
+        /// No image could be made (zero size, no texture).
+        case failed
+    }
+
+    /// Like `renderImage`, but skips the GPU pass, the readback and the
+    /// image when the scene emits the same draw commands at the same size as
+    /// the previous call. The scene is still built (so observation tracking
+    /// and focus stay current). For hosts that redraw on a timer but rarely
+    /// change, such as menu bar items. Scenes with images or custom content
+    /// always render. `renderImage` resets the comparison.
+    public func renderImageIfChanged(size: MUISize) -> OffscreenFrame {
+        skipsUnchangedFrame = true
+        skippedFrame = false
+        defer { skipsUnchangedFrame = false }
+        let image = offscreenImage(size: size)
+        if skippedFrame { return .unchanged }
+        return image.map(OffscreenFrame.image) ?? .failed
+    }
+
+    private func offscreenImage(size: MUISize) -> CGImage? {
         let width = Int(size.width), height = Int(size.height)
         guard width > 0, height > 0 else { return nil }
 
-        let texDesc = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
-        texDesc.usage = [.renderTarget]
-        texDesc.storageMode = .shared
-        guard let texture = device.makeTexture(descriptor: texDesc) else { return nil }
+        let texture: MTLTexture
+        if let cached = offscreenTexture, cached.width == width, cached.height == height {
+            texture = cached
+        } else {
+            let texDesc = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
+            texDesc.usage = [.renderTarget]
+            texDesc.storageMode = .shared
+            guard let made = device.makeTexture(descriptor: texDesc) else { return nil }
+            offscreenTexture = made
+            texture = made
+        }
 
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = texture
@@ -721,14 +779,20 @@ extension MUIRenderer {
         pass.colorAttachments[0].storeAction = .store
         pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
 
+        completedPass = false
         render(viewportSize: size, descriptor: pass, pixelFormat: .bgra8Unorm,
                sampleCount: 1, drawable: nil, waitUntilCompleted: true)
+        if skippedFrame { return nil }
 
         let bytesPerRow = width * 4
         var bytes = [UInt8](repeating: 0, count: bytesPerRow * height)
-        bytes.withUnsafeMutableBytes { buf in
-            texture.getBytes(buf.baseAddress!, bytesPerRow: bytesPerRow,
-                             from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
+        // No pass: the frame is transparent (the zeroed bytes), not
+        // whatever the reused target held before.
+        if completedPass {
+            bytes.withUnsafeMutableBytes { buf in
+                texture.getBytes(buf.baseAddress!, bytesPerRow: bytesPerRow,
+                                 from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
+            }
         }
 
         // Straight-alpha src-over onto a transparent clear yields

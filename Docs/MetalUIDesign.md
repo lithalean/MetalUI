@@ -653,3 +653,137 @@ An additive primitive (first used by MediaPlayer): `list.addMaterial(MUIMaterial
 - **Fallback:** MSAA targets, or devices without MPS support, draw each pane as its tint made opaque.
 - **Tests:** `MUIGPUTypeTests.materialInstanceLayout`, `MUIOffscreenRenderTests.glassPixels`.
 
+
+---
+
+## Menu bar layer (`MUIStatusItem`, `MUIPanelWindow`), added December 15, 2026
+
+Additive AppKit pieces for menu bar apps with no SwiftUI (first used by SystemView). Nothing existing changed.
+
+| Type | What it is |
+|------|------------|
+| `MUIStatusItem` (`AppKit/MUIStatusItem.swift`) | An `NSStatusItem` whose button image is a MetalUI scene. It owns a small `MUIRenderer` and renders offscreen (`renderImage`) at the bar's backing scale, laid out in points (`width × NSStatusBar.thickness`). |
+| `MUIMenuBarAppearance` | `.light` / `.dark` for the bar the item is on, with `foreground`, `secondary` and `track` colors for non-template scenes. `track` is a quiet fill for empty meter or bar space. Its alpha is tuned per appearance (light 0.45, dark 0.18) so it reads about equally on both bars. |
+| `MUIPanelWindow` (`AppKit/MUIPanelWindow.swift`) | A borderless, non-activating `NSPanel` for dropdowns: one transparent `MUIHostView` over a system material (`.material(.popover)` by default) or a flat `.color(_)`, with rounded corners and a shadow. |
+
+**`MUIStatusItem` behavior**
+- **Redraws on demand.** The scene is built inside `withObservationTracking`, so a change to `@Observable` state it read re-renders the image. The renderer's `onNeedsRedraw` (animations), appearance flips (KVO on `effectiveAppearance`), screen changes, `width` changes and `setNeedsDisplay()` also redraw. Changes in one run-loop turn coalesce into one render. `render()` draws synchronously.
+- **`isTemplate`:** the system tints the image to match the bar (only alpha counts) and draws the pressed state. Colored content (graphs, status dots) sets it to false and reads `appearance`.
+- **Clicks:** `onClick` and `onRightClick`. A control-click counts as a right click, and without a right-click handler it falls back to `onClick`.
+- **Idle means idle.** AppKit fires the button's `effectiveAppearance` KVO spuriously, including whenever its image is set. Only a real light/dark change re-renders; without that guard each render scheduled the next and an idle item used ~70% CPU. `MUIMenuBarTests.statusItemStaysIdle` locks this in.
+- **Unchanged frames are skipped.** `render()` uses `renderImageIfChanged`. When the scene emits the same commands at the same size as last time (a percentage that didn't move), there's no GPU pass, no readback, and no new button image, so AppKit doesn't relayout the bar. `imageCount` counts the images actually made. In SystemView, two items went from 2.7% to 1.15% of one core.
+- **Other:** `screenFrame` gives the button's frame for anchoring, `setHighlighted(_:)` shows the pressed state, and `accessibilityLabel` names the button for VoiceOver (it can't read the image).
+
+**`MUIPanelWindow` behavior**
+- **Showing:** `show(below:)` centers the panel under the item, keeps it inside the screen's visible frame (6 pt margin), fades it in, makes it key without activating the app, and highlights the item. Call `toggle(below:)` from `onClick`.
+- **Closing:** a click in another app (global monitor), losing key status, Esc (unless a text field is editing, `focus.wantsTextInput`), or `dismiss()`. Each calls `onClose`. A click on the panel's own item first resigns key and closes the panel; `toggle` ignores the reopen for 0.3 s.
+- **Sizing:** setting `panelSize` resizes the content. While the panel is shown, it re-anchors under its item.
+- **Appearance:** the material follows the window's `appearance`. Hosts with light-on-dark scenes set `NSAppearance(named: .darkAqua)`.
+
+**Tests:** `MUIMenuBarTests`.
+- The item image has the right point size, pixel density, template flag and pixels.
+- The image re-renders when observed state changes and when `width` changes.
+- The appearance colors are correct.
+- The panel hosts a transparent view that fills it and resizes with it.
+- The panel shows, toggles, and closes on Esc.
+
+A test process's item may get no slot in the bar (its button is off screen). The placement check only runs when the item is really in the bar.
+
+---
+
+## Data widgets (`MUIGraph`, `MUIMeter`, `MUIBarChart`, `MUIHistory`), added December 15, 2026
+
+Additive, first used by SystemView's CPU module. No new shader: everything emits panel rects.
+
+| Type | What it is |
+|------|------------|
+| `MUIHistory<Element>` (`Core/MUIHistory.swift`) | A fixed-capacity ring buffer of samples, oldest first (`append`, `values`, `last`, `peak` for `Float`). A `Sendable` value type, so an `@Observable` model can hold one and every append is observed. |
+| `MUIGraphSeries` | One stacked layer: `values` plus a `color`. NaN, infinity and negative values count as 0. |
+| `MUIGraph` (`Widgets/MUIGraph.swift`) | A history graph of stacked series, drawn as columns, with the newest sample at the right edge. |
+| `MUIMeter` | A single bar of stacked values (each segment's `values.last`), `.horizontal` (fills left to right) or `.vertical` (fills bottom to top). |
+
+**`MUIGraph` options**
+- **`style`:** `.area` (columns touch) or `.bars(gap:)`.
+- **`slots`:** the number of columns. Shorter series are right-aligned, so the graph fills from the right as samples arrive; longer ones show only their newest values.
+- **`maxValue`:** the value that fills the full height. Stacks above it are clipped.
+- **Background and grid:** `background`, `cornerRadius`, `contentInset` (keeps columns inside a rounded background), and `gridLines` (fractions of the height) with `gridColor`.
+
+**Drawing:** everything is drawn with `addCrispPanel` (see "Panel edge anti-aliasing" below). Edges snap to device pixels and draw at full coverage, so graphs stay crisp at menu bar size and adjacent columns share exact edges without seams.
+
+**`MUIMeter` drawing:** each segment is one rounded fill from the meter's start to its own end, drawn longest first. Only the outer ends are fully round, and the joins are soft.
+
+**`MUIBarChart`:** one vertical bar per value, in groups (for example, per-core load grouped by core kind). Every bar draws its `track`, so idle bars stay visible. The fill is a vertical `MUIMeter`. Each group has one color, `colors[group]`, and the last color repeats when there are more groups than colors. Bars are evenly spread across the frame with `barGap` between bars and `groupGap` between groups, and their edges snap to pixels. Two helpers support layout:
+- `fittingWidth(groupSizes:barWidth:barGap:groupGap:)` returns the frame width for a given bar width, for sizing a status item.
+- `groupFrames(in:groupSizes:barGap:groupGap:)` returns each group's rect, for placing labels above the groups.
+
+**Fonts:** `MUIFont.system(pointSize:monospacedDigits:)` was added: regular weight with tabular digits, for numbers that update in place. Before, you had to spell out `weight: .regular`.
+
+**Tests:** `MUIGraphTests`. They cover ring-buffer order and overflow, right alignment and stacking, value clamping and cleaning, pixel snapping with shared edges at 2×, bars, background and grid, long series, stacked and vertical meters, bar-chart width and group frames, per-bar tracks and fills, bar pixel snapping, and one offscreen pixel check.
+
+### Panel edge anti-aliasing: designed around (shader unchanged)
+
+`mui_panel_fragment` fades alpha over the band from one pixel *inside* the edge to the edge (`1 - smoothstep(-aa, 0, dist)`), and the quad ends at the shape. So a plain panel's outermost pixel ring draws at about 25% alpha, even when the rect is pixel-aligned. Measured at 1×: a 1 px hairline gives alpha 64 of 255, and two rects sharing an edge give 64 and 64 at the seam.
+
+**Decision (December 15, 2026): don't change the shader.** A shader change would alter edges in every app that uses MetalUI. The fix is opt-in geometry instead, in `Core/MUIPixelGrid.swift`:
+- **`MUIDrawList.addCrispPanel(_:cornerRadius:color:context:)`:** snaps each edge to the device pixel grid, then grows the quad by half a device pixel (and the radius by the same, when rounded). The fade then sits centered on the intended edge. Measured at 1× and 2×: edge pixels draw at 255 and the next pixel out at 0. A whole-pixel outset is wrong: it bleeds a 64 ring. Shared edges don't double-cover, because the neighbor's grown quad stops exactly at this rect's first pixel center. Rects that snap to zero size, and clear colors, are skipped.
+- **`MUIRule(id:origin:length:axis:color:thickness:)`:** a crisp divider or guide, one device pixel thick by default.
+- **Users:** `MUIGraph` (background, grid, columns), `MUIMeter` (track and fills; the frame is snapped first), and `MUIBarChart` (through its meters) all draw crisp.
+- **Unchanged:** `MUIPanel` and the older widgets, so existing apps render exactly as before.
+- **When to use which:** use crisp panels for anything that must line up (dividers, data, shared edges). Plain panels still suit soft chrome.
+
+Tests in `MUIGraphTests`: snap-and-grow geometry, `MUIRule` thickness, and an offscreen render at 1× and 2× checking a full-alpha hairline, seam-free graph columns and no bleed. The geometry tests remove the half-pixel growth, so they still assert the intended layout.
+
+## Rows and change detection (`MUIValueRow`, `renderImageIfChanged`), added December 15, 2026
+
+Additive, first used by SystemView's RAM module.
+
+**`MUIValueRow`** (`Widgets/MUIValueRow.swift`): one "label … value" line, the building block of stats panels and legends. `init(id:frame:label:value:swatch:labelFont:valueFont:labelColor:valueColor:)`.
+- **Value:** right-aligned and always shown in full (measured, tabular digits by default).
+- **Label:** takes the room that's left (minus `gap`, 8 pt) and truncates with "…". It is dropped when there's no room.
+- **Swatch:** an optional crisp dot (`swatchSize` 7 pt, then `swatchSpacing` 5 pt) for legend rows keyed to a graph or meter color.
+
+**Change detection**
+- **Equatable commands:** `MUIPanelCmd`, `MUITextCmd`, `MUIIndicatorCmd` and `MUIMaterialCmd` are now `Equatable`.
+- **`MUIDrawList.drawsSame(as:)`** compares two lists command for command. Lists with images or custom content never compare equal, because their payloads can't be compared.
+- **`MUIRenderer.renderImageIfChanged(size:) -> OffscreenFrame`** returns `.image`, `.unchanged` or `.failed`. It always builds the scene, so observation tracking and focus stay current. It skips the GPU pass and readback when the commands and pixel size match the previous call. `renderImage` resets the comparison.
+- **Use it for** offscreen hosts that redraw on a timer but rarely change, such as menu bar items. MTKView hosts don't need it, because they already draw on demand.
+- **Offscreen target reuse:** `renderImage` and `renderImageIfChanged` keep their render texture while the pixel size stays the same. Menu bar items render the same size every second, so this skips an allocation per frame. When `render` exits before completing a pass (an empty scene, a GPU failure), the image is transparent instead of a stale copy of the reused target (`completedPass`; tested by `reusedTargetNeverShowsThePreviousFrame`).
+- **`MUIGraph(values:…)` gained `gridLines:` and `gridColor:`** (defaulted), matching the multi-series initializer.
+
+**Tests:** `MUIValueRowTests` cover value placement, label truncation, and dropping the label. `MUIChangeDetectionTests` cover list comparison, and the renderer skipping unchanged frames but rendering after a change in commands or size, or after a reset. `MUIMenuBarTests.statusItemSkipsUnchangedFrames` checks that the item keeps the same image object.
+
+## Mirrored graphs and scales (`MUIMirroredGraph`, `MUIGraph.baseline`, `niceMaximum`), added December 15, 2026
+
+Additive, first used by SystemView's Network module.
+
+- **`MUIGraph.baseline`** is `.bottom` (the default: columns rise) or `.top` (columns hang from the top edge). Grid fractions count from the baseline.
+- **`MUIMirroredGraph(id:frame:upper:lower:slots:maxValue:background:cornerRadius:contentInset:axisColor:)`** shows two histories around a center line: `upper` rises from it and `lower` hangs below (download over upload, read over write).
+  - Both halves share `maxValue`, so their heights compare directly.
+  - The halves meet on a device pixel, and the axis line covers the seam.
+  - It is built from two `MUIGraph`s, so it inherits crisp edges and pixel snapping.
+- **`MUIGraph.niceMaximum(_:minimum:)`** returns the smallest scale of 1, 2 or 5 × 10ⁿ at or above a value, never below `minimum`. Graphs with no natural maximum (throughput) then step between round scales instead of jittering with every new peak.
+
+**Tests** (`MUIGraphTests`): the top baseline hangs and stacks downward; `niceMaximum` steps through 1-2-5 and handles minimum and infinity; the mirrored graph splits at the middle with the axis on the seam.
+
+## Settings windows (`MUIWindow`, `MUISegmentedControl`), added December 16, 2026
+
+Additive, first used by SystemView's Settings window.
+
+- **`MUIWindow`** (`AppKit/MUIWindow.swift`): an `NSWindow` subclass (titled, closable, miniaturizable) whose content is an `NSVisualEffectView` (`.windowBackground` material) under a transparent `MUIHostView`. Set `scene` like any host.
+  - `show()` centers the window the first time, activates the app (accessory apps included) and makes the window key.
+  - **Esc** and **⌘W** close it, so it works in apps without a main menu. `onClose` fires on every close.
+- **`MUISegmentedControl(id:frame:segments:selectedIndex:isEnabled:font:trackColor:selectionColor:foreground:selectedForeground:action:)`** (`Widgets/MUIControls.swift`): equal-width segments on a track, with an animated selection pill.
+  - Each segment registers its own focus target (`segmentID(_:)`), so keyboard focus can move between segments; `segmentFrame(_:)` gives a segment's rect.
+  - `isEnabled: false` dims the control and ignores clicks.
+
+**Tests** (`MUISettingsControlsTests`): segment layout and clicks, the disabled state, and the window closing on Esc and ⌘W.
+
+## Compact readouts (`MUILevelGauge`, `MUIStackedText`), added December 16, 2026
+
+Additive, first used by SystemView's Compact menu bar style (`C P U [▯]`).
+
+- **`MUILevelGauge(id:frame:segments:axis:maxValue:outlineColor:outlineWidth:cornerRadius:inset:track:)`** (`Widgets/MUILevelGauge.swift`, plus a single-`value:color:` init): an outlined, battery-style gauge. The fill is an `MUIMeter` (vertical by default, so it rises from the bottom) placed `outlineWidth + inset` inside the outline. `fillFrame(context:)` returns where the fill goes.
+- **`MUIStackedText(id:_:font:in:color:)`**: a short label written top to bottom, one character per line, centered; the lines share the frame's height.
+- **`addCrispPanel` gained `borderWidth:` and `borderColor:`** (defaulted). The border band is widened by the same half pixel as the quad, so its inner edge also lands on a device pixel. With a clear fill, the panel is an outline only.
+
+**Tests** (`MUILevelGaugeTests`): outline-only crisp panels, the fill's position and height, an empty gauge, and stacked-text line positions.

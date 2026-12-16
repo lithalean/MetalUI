@@ -223,6 +223,97 @@ public struct MUIToggle: MUIWidget {
     }
 }
 
+// MARK: - Segmented control
+
+/// A row of mutually exclusive choices: a rounded track with a pill that
+/// glides to the selected segment. Each segment is its own focus target
+/// (click, or arrow to it and press Return/Space).
+public struct MUISegmentedControl: MUIWidget {
+    public let id: MUIID
+    public var frame: MUIRect
+    public var segments: [String]
+    public var selectedIndex: Int
+    public var isEnabled: Bool
+    public var font: MUIFont
+    public var trackColor: MUIColor
+    public var selectionColor: MUIColor
+    public var foreground: MUIColor
+    public var selectedForeground: MUIColor
+    /// Called with the chosen index (also when it's already selected).
+    public var action: (Int) -> Void
+
+    public init(id: MUIID, frame: MUIRect, segments: [String], selectedIndex: Int, isEnabled: Bool = true,
+                font: MUIFont = .system(pointSize: 12, weight: .medium),
+                trackColor: MUIColor = MUIColor(r: 1, g: 1, b: 1, a: 0.08),
+                selectionColor: MUIColor = MUIColor(r: 1, g: 1, b: 1, a: 0.22),
+                foreground: MUIColor = MUIColor(r: 1, g: 1, b: 1, a: 0.7),
+                selectedForeground: MUIColor = MUIColor(r: 1, g: 1, b: 1, a: 0.95),
+                action: @escaping (Int) -> Void) {
+        self.id = id
+        self.frame = frame
+        self.segments = segments
+        self.selectedIndex = selectedIndex
+        self.isEnabled = isEnabled
+        self.font = font
+        self.trackColor = trackColor
+        self.selectionColor = selectionColor
+        self.foreground = foreground
+        self.selectedForeground = selectedForeground
+        self.action = action
+    }
+
+    /// The rect of segment `index` (equal widths across the frame).
+    public func segmentFrame(_ index: Int) -> MUIRect {
+        let width = frame.width / Float(max(segments.count, 1))
+        return MUIRect(x: frame.minX + Float(index) * width, y: frame.minY, width: width, height: frame.height)
+    }
+
+    public func segmentID(_ index: Int) -> MUIID {
+        MUIID("\(id.raw).\(index)")
+    }
+
+    public func emit(into list: inout MUIDrawList, context: MUIContext) {
+        guard !segments.isEmpty else { return }
+        let alpha: Float = isEnabled ? 1 : 0.4
+        let radius = min(6, frame.height / 2)
+        list.addPanel(MUIPanelCmd(rect: frame, cornerRadius: radius, color: trackColor.opacity(alpha)))
+
+        // The pill glides between segments.
+        let selected = min(max(selectedIndex, 0), segments.count - 1)
+        let position = context.animate(id, "selection", to: Float(selected),
+                                       curve: .spring(response: 0.25, damping: 0.9))
+        let width = frame.width / Float(segments.count)
+        let inset: Float = 2
+        let pill = MUIRect(x: frame.minX + position * width + inset, y: frame.minY + inset,
+                           width: width - inset * 2, height: frame.height - inset * 2)
+        list.addPanel(MUIPanelCmd(rect: pill, cornerRadius: max(radius - inset, 0),
+                                  color: selectionColor.opacity(alpha)))
+
+        let focus = context.focus
+        for (index, title) in segments.enumerated() {
+            let segment = segmentFrame(index)
+            let segmentID = segmentID(index)
+            if isEnabled {
+                focus.register(id: segmentID, frame: segment) { action(index) }
+                if index != selected, focus.isHovered(segmentID) {
+                    list.addPanel(MUIPanelCmd(rect: segment.insetBy(dx: inset, dy: inset),
+                                              cornerRadius: max(radius - inset, 0),
+                                              color: MUIColor(r: 1, g: 1, b: 1, a: 0.06)))
+                }
+                if focus.focusVisible && focus.isFocused(segmentID) {
+                    list.addPanel(MUIPanelCmd(rect: segment.insetBy(dx: 1, dy: 1), cornerRadius: radius,
+                                              color: .clear, borderWidth: 2,
+                                              borderColor: MUIColor(r: 0.25, g: 0.55, b: 1, a: 0.9)))
+                }
+            }
+            let color = index == selected ? selectedForeground : foreground
+            MUIText(id: MUIID("\(segmentID.raw).title"), title, font: font,
+                    in: segment.insetBy(dx: 6, dy: 0), color: color.opacity(alpha), alignment: .center)
+                .emit(into: &list, context: context)
+        }
+    }
+}
+
 // MARK: - Progress
 
 /// A horizontal progress bar. `value` nil = indeterminate (a sliding

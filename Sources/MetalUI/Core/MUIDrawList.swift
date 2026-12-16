@@ -11,7 +11,7 @@
 
 // MARK: - Commands
 
-nonisolated public struct MUIPanelCmd: Sendable {
+nonisolated public struct MUIPanelCmd: Equatable, Sendable {
     public var rect: MUIRect
     public var cornerRadius: Float
     public var color: MUIColor
@@ -46,7 +46,7 @@ nonisolated public enum MUIVerticalTextAlignment: Hashable, Sendable {
     case lineCenter
 }
 
-nonisolated public struct MUITextCmd: Sendable {
+nonisolated public struct MUITextCmd: Equatable, Sendable {
     public var text: String
     public var font: MUIFont
     /// Anchor point in top-left space; interpretation depends on alignment.
@@ -67,7 +67,7 @@ nonisolated public struct MUITextCmd: Sendable {
     }
 }
 
-nonisolated public struct MUIIndicatorCmd: Sendable {
+nonisolated public struct MUIIndicatorCmd: Equatable, Sendable {
     public var rect: MUIRect
     public var cornerRadius: Float
     public var color: MUIColor
@@ -102,7 +102,7 @@ public struct MUICustomCmd {
 /// layer break), so what's emitted after it draws on top. A frame with
 /// glass renders through an offscreen target; frames without it are
 /// unchanged. For an opaque look, draw a panel instead.
-nonisolated public struct MUIMaterialCmd: Sendable {
+nonisolated public struct MUIMaterialCmd: Equatable, Sendable {
     public var rect: MUIRect
     public var cornerRadius: Float
     /// Backdrop blur (Gaussian sigma), layout units.
@@ -195,6 +195,25 @@ public struct MUIDrawList {
     public private(set) var clipDepth: Int = 0
 
     public init() {}
+
+    /// True when both lists draw exactly the same thing, command for
+    /// command. Lists with images or custom content never compare equal
+    /// (their payloads can't be compared), so they always count as changed.
+    public func drawsSame(as other: MUIDrawList) -> Bool {
+        guard commands.count == other.commands.count else { return false }
+        for (a, b) in zip(commands, other.commands) {
+            switch (a, b) {
+            case (.panel(let x), .panel(let y)): guard x == y else { return false }
+            case (.text(let x), .text(let y)): guard x == y else { return false }
+            case (.indicator(let x), .indicator(let y)): guard x == y else { return false }
+            case (.material(let x), .material(let y)): guard x == y else { return false }
+            case (.clip(let x), .clip(let y)): guard x == y else { return false }
+            case (.layer, .layer): continue
+            default: return false
+            }
+        }
+        return true
+    }
 
     public mutating func addPanel(_ cmd: MUIPanelCmd) {
         commands.append(.panel(cmd))
