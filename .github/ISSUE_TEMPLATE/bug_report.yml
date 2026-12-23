@@ -1,0 +1,29 @@
+name: Bug report
+description: Something in MetalUI doesn't work as expected
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead. A screenshot helps for drawing problems.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal scene
+      description: The smallest MUIScene (and host) that shows the problem.
+      render: swift
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: Platform and OS version, device or Mac model, Xcode version, MetalUI commit
+    validations:
+      required: true
+  - type: dropdown
+    id: host
+    attributes:
+      label: Host
+      options: [MUIView (SwiftUI), MUIHostView (AppKit), MUIHostView (UIKit), MUIWindow, MUIStatusItem / MUIPanelWindow, MUIRenderer (own loop)]
